@@ -89,6 +89,8 @@ Copy-Item $exe (Join-Path $out "icve-multi.exe")
 if ($launcherOk) { Copy-Item $launcher (Join-Path $out "一键刷课.exe") }
 Copy-Item (Join-Path $root "一键刷课.cmd") $out
 Copy-Item (Join-Path $root "config.ini") $out
+Copy-Item (Join-Path $root "使用教程.md") $out
+Copy-Item (Join-Path $root "README.md") $out
 $note = @"
 icve-multi 免安装版 v$Version
 
