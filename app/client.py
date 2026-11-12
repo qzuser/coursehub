@@ -1,0 +1,623 @@
+"""智慧职教（ICVE）客户端：三个域 + 登录态 + 进度上报
+
+平台分三套后台，同一个账号、三个 token：
+
+| 域 | base | 装什么课 |
+|---|---|---|
+| zjy2 | `https://zjy2.icve.com.cn/prod-api` | SPOC / 职教云（有班级、要 AES 心跳） |
+| ai | `https://ai.icve.com.cn/prod-api` | MOOC 学院（课程树、明文心跳） |
+| zyk | `https://zyk.icve.com.cn/prod-api` | 资源库（明文心跳，URL 末尾斜杠必需） |
+
+登录只要一个 `sso` 票或 bearer token，三个域各自 `auth/passLogin` 换票。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from . import crypto
+from .config import ENDPOINTS, Settings
+
+
+@dataclass
+class Course:
+    index: int
+    kind: str                 # spoc / mooc / resource
+    name: str = ""
+    course_id: str = ""
+    course_info_id: str = ""
+    class_id: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def tag(self) -> str:
+        return {"spoc": "SPOC", "mooc": "MOOC", "resource": "资源库"}.get(self.kind, self.kind)
+
+    @property
+    def token(self) -> str:
+        """去重用的稳定键"""
+        return f"{self.kind}:{self.course_info_id or self.course_id}:{self.class_id}"
+
+
+@dataclass
+class Cell:
+    course: Course
+    cell_id: str
+    name: str = ""
+    file_type: str = ""
+    parent_id: str = ""
+    total_sec: float = 0.0        # 该课件要申报的总秒数
+    speed: float = 0.0            # 平台已记录完成度 0-100
+    is_image: bool = False
+    skippable: str = ""           # 非课件类（作业/测验/考试/讨论）：有心跳也没意义
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def done(self) -> bool:
+        return self.speed >= 100.0
+
+    @property
+    def label(self) -> str:
+        return (self.name or self.cell_id)[:40]
+
+
+class ApiError(RuntimeError):
+    pass
+
+
+class Client:
+    def __init__(self, settings: Settings) -> None:
+        self.s = settings
+        self.token = settings.token or ""
+        self.sso_token = settings.sso_token or ""
+        self.ai_token = ""
+        self.zyk_token = ""
+        self.user: dict[str, Any] = {}
+        self.stu_id = ""
+        self.user_name = ""
+        self.last_error = ""
+        self.net_errors = 0
+        self._ai_tried = False
+        self._zyk_tried = False
+
+        headers = {
+            "User-Agent": settings.user_agent,
+            "Accept": "application/json, text/plain, */*",
+            "Origin": "https://www.icve.com.cn",
+            "Referer": "https://www.icve.com.cn/",
+        }
+        if settings.cookie:
+            headers["Cookie"] = settings.cookie
+        self.http = httpx.Client(headers=headers, timeout=20.0, follow_redirects=True)
+        if self.token:
+            self.http.headers["Authorization"] = f"Bearer {self.token}"
+
+    # ---------------------------------------------------------------- 基础请求
+
+    def _url(self, domain: str, path: str) -> str:
+        base = ENDPOINTS[domain if domain in ENDPOINTS else "zjy2"]
+        return f"{base}/{path.lstrip('/')}"
+
+    def request(self, domain: str, method: str, path: str,
+                params: dict | None = None, body: Any = None,
+                timeout: float = 20.0) -> dict | None:
+        url = self._url(domain, path)
+        headers: dict[str, str] = {}
+        if domain == "zyk" and self.zyk_token:
+            headers["Authorization"] = f"Bearer {self.zyk_token}"
+            headers["Referer"] = "https://zyk.icve.com.cn/icve-study/courseDetailed"
+        elif domain == "ai" and self.ai_token:
+            headers["X-AI-Token"] = f"Bearer {self.ai_token}"
+        try:
+            r = self.http.request(method, url, params=params, json=body,
+                                  headers=headers or None, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            self.net_errors += 1
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return None
+        if r.status_code >= 400:
+            self.last_error = f"HTTP {r.status_code} {url}"
+            return None
+        try:
+            return r.json() if r.content else {}
+        except Exception:  # noqa: BLE001
+            self.last_error = f"非 JSON 响应 {url}: {r.text[:120]}"
+            return None
+
+    def get(self, path: str, params: dict | None = None, domain: str = "zjy2", **kw) -> dict | None:
+        return self.request(domain, "GET", path, params=params, **kw)
+
+    def post(self, path: str, body: Any = None, domain: str = "zjy2", **kw) -> dict | None:
+        return self.request(domain, "POST", path, body=body, **kw)
+
+    def put(self, path: str, body: Any = None, domain: str = "zjy2", **kw) -> dict | None:
+        return self.request(domain, "PUT", path, body=body, **kw)
+
+    # ---------------------------------------------------------------- 登录
+
+    @staticmethod
+    def _extract_token(data: Any) -> str:
+        if not isinstance(data, dict):
+            return ""
+        for key in ("access_token", "accessToken", "token"):
+            v = data.get(key)
+            if isinstance(v, str) and v:
+                return v
+        inner = data.get("data")
+        if isinstance(inner, dict):
+            for key in ("access_token", "accessToken", "token"):
+                v = inner.get(key)
+                if isinstance(v, str) and v:
+                    return v
+            if str(inner.get("allowLogin")).lower() == "false":
+                return ""
+        return ""
+
+    def login(self) -> bool:
+        """应用 bearer token → 拉用户信息 → 从 JWT 取 stu_id"""
+        if not self.token and self.sso_token:
+            data = self.get("auth/passLogin", {"token": self.sso_token}, timeout=15)
+            self.token = self._extract_token(data)
+            if not self.token:
+                self.last_error = "sso 票换 token 失败" + (
+                    f"：{(data or {}).get('msg', '')}" if data else ""
+                )
+                return False
+        if not self.token:
+            self.last_error = "没有 token，先 login"
+            return False
+
+        self.http.headers["Authorization"] = f"Bearer {self.token}"
+        info = self.get("system/user/getInfo", timeout=15)
+        if not info or info.get("code") != 200:
+            self.last_error = "token 无效或已过期" + (
+                f"：{info.get('msg')}" if isinstance(info, dict) and info.get("msg") else ""
+            )
+            return False
+
+        self.user = info.get("user") or {}
+        self.user_name = str(
+            self.user.get("realName") or self.user.get("nickName")
+            or self.user.get("userName") or ""
+        )
+        self.stu_id = self._jwt_user_id(self.token) or str(self.user.get("userId") or "")
+        return True
+
+    @staticmethod
+    def _jwt_user_id(token: str) -> str:
+        try:
+            payload = token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            data = json.loads(base64.urlsafe_b64decode(payload))
+            return str(data.get("user_id") or data.get("userId") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _pass_login(self, domain: str) -> tuple[bool, str]:
+        """用一个已有 token/sso 票换指定域的票"""
+        auth = self.sso_token or self.token
+        if not auth:
+            return False, "本地没有 token"
+        headers = {}
+        if domain == "zyk":
+            headers["Referer"] = "https://zyk.icve.com.cn/"
+        data = self.request(domain, "GET", "auth/passLogin", params={"token": auth},
+                            timeout=15)
+        tok = self._extract_token(data)
+        if not tok:
+            msg = ""
+            if isinstance(data, dict):
+                msg = str(data.get("msg") or data.get("notAllowLoginMsg") or "")
+                inner = data.get("data")
+                if not msg and isinstance(inner, dict):
+                    msg = str(inner.get("notAllowLoginMsg") or "")
+            return False, msg or "换票被拒"
+        if domain == "ai":
+            self.ai_token = tok
+        else:
+            self.zyk_token = tok
+        return True, ""
+
+    def ensure_ai(self) -> bool:
+        if self.ai_token:
+            return True
+        if self._ai_tried:
+            return False
+        self._ai_tried = True
+        ok, msg = self._pass_login("ai")
+        if not ok:
+            self.last_error = f"AI 域换票失败：{msg}"
+        return ok
+
+    def ensure_zyk(self) -> bool:
+        if self.zyk_token:
+            return True
+        if self._zyk_tried:
+            return False
+        self._zyk_tried = True
+        ok, msg = self._pass_login("zyk")
+        if not ok:
+            self.last_error = f"资源库域换票失败：{msg}"
+        return ok
+
+    # ---------------------------------------------------------------- 课程列表
+
+    def list_courses(self) -> list[Course]:
+        out: list[Course] = []
+        seen: set[str] = set()
+
+        def add(c: Course) -> None:
+            if c.token in seen:
+                return
+            seen.add(c.token)
+            out.append(c)
+
+        # SPOC / 职教云
+        data = self.get("spoc/courseInfoStudent/myCourseList",
+                        {"pageNum": 1, "pageSize": 100, "flag": "3"})
+        rows = self._rows(data)
+        if not isinstance(rows, list):
+            rows = []
+        if not rows:
+            rows = self._rows(self.get("spoc/courseInfoStudent/app/myCourseList",
+                                       {"pageNum": 1, "pageSize": 100})) or []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            add(Course(
+                index=0, kind="spoc",
+                name=str(r.get("courseName") or r.get("name") or ""),
+                course_id=str(r.get("courseId") or ""),
+                course_info_id=str(r.get("courseInfoId") or ""),
+                class_id=str(r.get("classId") or ""),
+                raw=r,
+            ))
+
+        # MOOC 学院
+        mooc = self.get("spoc/course/mooc/getMyCourseList",
+                        {"pageNum": 1, "pageSize": 100, "type": "1"})
+        mrows = self._rows(mooc)
+        if isinstance(mrows, list):
+            for r in mrows:
+                if not isinstance(r, dict):
+                    continue
+                add(Course(
+                    index=0, kind="mooc",
+                    name=str(r.get("courseName") or r.get("name") or ""),
+                    course_id=str(r.get("courseId") or ""),
+                    course_info_id=str(r.get("courseInfoId") or ""),
+                    class_id=str(r.get("classId") or ""),
+                    raw=r,
+                ))
+
+        # 资源库
+        if self.ensure_zyk():
+            zyk = self.get("teacher/courseInfoStudent/myCourseList",
+                           {"pageNum": 1, "pageSize": 100}, domain="zyk")
+            zrows = self._rows(zyk)
+            if isinstance(zrows, list):
+                for r in zrows:
+                    if not isinstance(r, dict):
+                        continue
+                    add(Course(
+                        index=0, kind="resource",
+                        name=str(r.get("courseName") or r.get("name") or ""),
+                        course_id=str(r.get("courseId") or ""),
+                        course_info_id=str(r.get("courseInfoId")
+                                           or r.get("resourceCourseInfoId") or ""),
+                        class_id=str(r.get("classId") or ""),
+                        raw=r,
+                    ))
+
+        for i, c in enumerate(out, 1):
+            c.index = i
+        return out
+
+    @staticmethod
+    def _rows(data: Any) -> Any:
+        if isinstance(data, list):
+            return data
+        if not isinstance(data, dict):
+            return []
+        for key in ("rows", "data"):
+            v = data.get(key)
+            if isinstance(v, list):
+                return v
+            if isinstance(v, dict):
+                for k2 in ("rows", "list", "records"):
+                    if isinstance(v.get(k2), list):
+                        return v[k2]
+        return []
+
+    # ---------------------------------------------------------------- 课程树
+
+    def cells(self, course: Course) -> list[Cell]:
+        if course.kind == "mooc":
+            if not self.ensure_ai():
+                return []
+            return self._cells_mooc(course)
+        if course.kind == "resource":
+            if not self.ensure_zyk():
+                return []
+            return self._cells_zyk(course)
+        return self._cells_spoc(course)
+
+    # -- SPOC
+    def _spoc_level(self, course: Course, level: int, parent: str = "0") -> list[dict]:
+        paths = [
+            ("spoc/courseDesign/study/record",
+             {"courseId": course.course_id, "courseInfoId": course.course_info_id,
+              "classId": course.class_id, "level": str(level), "parentId": parent}),
+            ("spoc/courseDesign/studyList",
+             {"courseId": course.course_id, "courseInfoId": course.course_info_id,
+              "parentId": parent}),
+            ("spoc/nzyk/courseDesign/studyList",
+             {"courseId": course.course_id, "courseInfoId": course.course_info_id,
+              "parentId": parent}),
+        ]
+        for path, params in paths:
+            rows = self._rows(self.get(path, params))
+            if isinstance(rows, list) and rows:
+                return [r for r in rows if isinstance(r, dict)]
+        return []
+
+    def _cells_spoc(self, course: Course) -> list[Cell]:
+        leaves: list[Cell] = []
+
+        def walk(level: int, parent: str, depth: int = 0) -> None:
+            if depth > 8:
+                return
+            for node in self._spoc_level(course, level, parent):
+                nid = str(node.get("id") or "")
+                ftype = str(node.get("fileType") or "")
+                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                    leaves.append(self._make_cell(course, node))
+                else:
+                    walk(level + 1, nid, depth + 1)
+
+        walk(1, "0")
+        return leaves
+
+    # -- MOOC
+    def _cells_mooc(self, course: Course) -> list[Cell]:
+        leaves: list[Cell] = []
+        roots = self._rows(self.get("course/courseDesign/getStudentDesignList",
+                                    {"courseInfoId": course.course_info_id,
+                                     "courseId": course.course_id}, domain="ai"))
+        nodes: list[dict] = [r for r in (roots or []) if isinstance(r, dict)]
+
+        def walk(parent: str, depth: int = 0) -> None:
+            if depth > 8:
+                return
+            rows = self._rows(self.get("course/courseDesign/getCellList",
+                                       {"courseInfoId": course.course_info_id,
+                                        "courseId": course.course_id,
+                                        "parentId": parent}, domain="ai"))
+            for node in (rows or []):
+                if not isinstance(node, dict):
+                    continue
+                ftype = str(node.get("fileType") or "")
+                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                    leaves.append(self._make_cell(course, node))
+                else:
+                    walk(str(node.get("id") or ""), depth + 1)
+
+        if nodes:
+            for n in nodes:
+                ftype = str(n.get("fileType") or "")
+                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                    leaves.append(self._make_cell(course, n))
+                else:
+                    walk(str(n.get("id") or "0"))
+        else:
+            walk("0")
+        return leaves
+
+    # -- 资源库
+    def _cells_zyk(self, course: Course) -> list[Cell]:
+        leaves: list[Cell] = []
+        modules = self.get("teacher/courseContent/studyMoudleList",
+                           {"courseInfoId": course.course_info_id}, domain="zyk")
+        nodes = modules if isinstance(modules, list) else self._rows(modules)
+        if not isinstance(nodes, list):
+            nodes = []
+
+        def walk(parent: str, level: int, depth: int = 0) -> None:
+            if depth > 8:
+                return
+            rows = self.get("teacher/courseContent/studyList",
+                            {"level": level, "parentId": parent,
+                             "courseInfoId": course.course_info_id}, domain="zyk")
+            if not isinstance(rows, list):
+                return
+            for node in rows:
+                if not isinstance(node, dict):
+                    continue
+                ftype = str(node.get("fileType") or "")
+                if ftype in ("子节点", "文件夹", "目录", ""):
+                    walk(str(node.get("id") or ""), level + 1, depth + 1)
+                else:
+                    leaves.append(self._make_cell(course, node))
+
+        for m in nodes:
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or "")
+            walk(mid, 2)
+        if not leaves:
+            walk("0", 1)
+        return leaves
+
+    # ---------------------------------------------------------------- 课件模型
+
+    IMAGE_TYPES = {
+        "图片", "img", "image", "jpg", "jpeg", "png", "gif", "bmp", "webp",
+    }
+    SKIP_TYPES = {
+        "作业", "测验", "考试", "讨论", "课堂活动", "签到",
+    }
+
+    def _make_cell(self, course: Course, node: dict) -> Cell:
+        ftype = str(node.get("fileType") or "")
+        name = str(node.get("name") or node.get("fileName") or node.get("cellName") or "")
+        raw_sec = 0.0
+        for key in ("videoTime", "duration", "totalTime", "time", "studyTime"):
+            try:
+                v = float(node.get(key) or 0)
+            except (TypeError, ValueError):
+                v = 0.0
+            if v > 0:
+                raw_sec = v
+                break
+        speed = 0.0
+        for key in ("speed", "studySpeed", "completeRate", "progress"):
+            try:
+                v = float(node.get(key) or 0)
+            except (TypeError, ValueError):
+                v = 0.0
+            if v > 0:
+                speed = v
+                break
+        is_video = any(k in ftype for k in ("视频", "video", "音频", "audio"))
+        is_image = ftype.lower() in {t.lower() for t in self.IMAGE_TYPES}
+        skippable = ""
+        for key in self.SKIP_TYPES:
+            if key and key in ftype:
+                skippable = f"{key}类没有心跳口径，跳过"
+                break
+        if is_image:
+            total = 1.0
+        elif raw_sec > 0:
+            total = raw_sec * self.s.time_factor
+        elif is_video:
+            # 平台的 SPOC 树里压根不带时长，视频只能用兜底值；想准就自己填
+            total = self.s.video_seconds
+        else:
+            total = self.s.doc_seconds
+        return Cell(
+            course=course,
+            cell_id=str(node.get("id") or ""),
+            name=name,
+            file_type=ftype,
+            parent_id=str(node.get("parentId") or ""),
+            total_sec=round(max(1.0, total), 2),
+            speed=speed,
+            is_image=is_image,
+            skippable=skippable,
+            raw=node,
+        )
+
+    # ---------------------------------------------------------------- 进度上报
+
+    def spoc_beat(self, cell: Cell, pos: float, total: float) -> bool:
+        """SPOC 心跳：AES-128-ECB(md5(token)[:16]) → {"param": ...}"""
+        if not self.token:
+            self.last_error = "没有 token，无法加密心跳"
+            return False
+        record = {
+            "actualNum": round(pos, 2),
+            "classId": cell.course.class_id,
+            "courseInfoId": cell.course.course_info_id,
+            "id": str(uuid.uuid4()).upper(),
+            "lastNum": round(pos, 2),
+            "params": {},
+            "resourceTotalNum": round(total, 2),
+            "sourceId": cell.cell_id,
+            "speed": 100.0,
+            "studentId": self.stu_id,
+            "studyTime": round(total, 2),
+            "totalNum": round(total, 2),
+        }
+        body = crypto.eval_param(record, self.token)
+        data = self.post("spoc/studyRecord", body)
+        return bool(data and data.get("code") == 200)
+
+    def mooc_beat(self, cell: Cell, pos: float, total: float) -> bool:
+        """MOOC 心跳：明文 JSON，逐端点探测（AI 域两个 / 主域一个）"""
+        record = {
+            "actualNum": round(pos, 2),
+            "courseId": cell.course.course_id,
+            "courseInfoId": cell.course.course_info_id,
+            "id": str(uuid.uuid4()).upper(),
+            "lastNum": round(pos, 2),
+            "params": {},
+            "resourceTotalNum": round(total, 2),
+            "sourceId": cell.cell_id,
+            "speed": 100.0,
+            "studentId": self.stu_id,
+            "studyDuration": round(total, 2),
+            "totalNum": round(total, 2),
+        }
+        if cell.course.class_id:
+            record["classId"] = cell.course.class_id
+
+        for method, path, domain in self._mooc_apis():
+            data = self.request(domain, method, path, body=record)
+            if data and data.get("code") == 200:
+                return True
+            msg = str((data or {}).get("msg") or "")
+            if msg:
+                self.last_error = msg
+        return False
+
+    def _mooc_apis(self) -> list[tuple[str, str, str]]:
+        cached = getattr(self, "_mooc_api_cache", None)
+        if cached:
+            return [cached]
+        return [
+            ("POST", "course/studyRecord", "ai"),
+            ("PUT", "course/studyRecord", "ai"),
+            ("POST", "course/createCourse/studyRecord", "ai"),
+            ("POST", "spoc/course/mooc/studyRecord", "zjy2"),
+            ("PUT", "spoc/course/mooc/studyRecord", "zjy2"),
+        ]
+
+    def zyk_beat(self, cell: Cell, pos: float, total: float) -> bool:
+        """资源库心跳：明文 JSON，PUT，URL 末尾斜杠必需"""
+        if not self.ensure_zyk():
+            return False
+        actual = 1 if cell.is_image else round(pos, 2)
+        total_num = 1 if cell.is_image else round(total, 2)
+        payload = {
+            "courseInfoId": cell.course.course_info_id,
+            "id": None,
+            "parentId": cell.parent_id or "",
+            "sourceId": cell.cell_id,
+            "studentId": self.stu_id,
+            "studyTime": round(pos, 2),
+            "actualNum": actual,
+            "lastNum": actual,
+            "totalNum": total_num,
+            "params": {},
+        }
+        data = self.put("teacher/studyRecord/", payload, domain="zyk")
+        return bool(data and data.get("code") in (0, 200))
+
+    # ---------------------------------------------------------------- 进度回读
+
+    def spoc_progress(self, cell: Cell) -> tuple[float, float]:
+        data = self.get("spoc/courseDesign/getStudyCellInfo",
+                        {"id": cell.cell_id, "classId": cell.course.class_id})
+        rec = ((data or {}).get("data") or {}).get("studentStudyRecord") or {}
+        try:
+            return float(rec.get("studyTime") or 0), float(rec.get("speed") or 0)
+        except (TypeError, ValueError):
+            return 0.0, 0.0
+
+    def zyk_flush(self, course_info_id: str) -> None:
+        """资源库进度结算：不调这个，speed 可能还是旧值"""
+        self.get("teacher/studyRecord/flushSpeed", {"courseInfoId": course_info_id},
+                 domain="zyk")
+
+    def close(self) -> None:
+        try:
+            self.http.close()
+        except Exception:  # noqa: BLE001,S110
+            pass

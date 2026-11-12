@@ -1,0 +1,417 @@
+"""icve-multi 命令行入口
+
+    icve-multi.bat login --token <bearer>     保存登录态
+    icve-multi.bat list                       列课程
+    icve-multi.bat run -c all                 刷课
+    icve-multi.bat run -c 1 --dry-run         只看要刷什么
+    icve-multi.bat status                     看登录态和上次结果
+    icve-multi.bat probe -c 1 --cell 0        单个课件试探（打印平台原始响应）
+    icve-multi.bat doctor                     体检
+    icve-multi.bat selftest                   离线自检（不联网）
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+from . import crypto, paths
+from .client import Client
+from .config import ENDPOINTS, Settings, load, parse_spec, save_auth
+from .console import dashboard, err, info, ok, rule, say, warn
+
+
+# ---------------------------------------------------------------- 基建
+
+
+def _fix_console_encoding() -> None:
+    """让输出编码去匹配当前控制台，而不是硬塞 UTF-8
+
+    Windows 中文控制台是 cp936，PyInstaller/Python 默认可能写 UTF-8，
+    在 cmd 窗口和 PowerShell 管道里都会变成乱码。这里直接问系统要代码页。
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        cp = int(ctypes.windll.kernel32.GetConsoleOutputCP() or 0)
+        if cp <= 0:
+            return
+        enc = f"cp{cp}"
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding=enc, errors="replace")  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001,S110
+                pass
+    except Exception:  # noqa: BLE001,S110
+        pass
+
+
+def _entry() -> str:
+    """当前入口名：打包后是 exe，源码跑是 bat"""
+    return "icve-multi.exe" if paths.frozen() else "icve-multi.bat"
+
+
+def _project_dir() -> Path:
+    return paths.project_dir()
+
+
+def _load_settings(args: argparse.Namespace) -> Settings:
+    cfg = getattr(args, "config", "") or str(paths.default_config())
+    st = load(cfg)
+    st.project_dir = Path(cfg).resolve().parent if Path(cfg).exists() else _project_dir()
+    if getattr(args, "jobs", None):
+        st.jobs = int(args.jobs)
+    if getattr(args, "force", False):
+        st.force = True
+    if getattr(args, "limit", None):
+        st.limit = int(args.limit)
+    if getattr(args, "type", None):
+        st.course_type = args.type
+    return st.normalized()
+
+
+def _client(st: Settings) -> Client:
+    c = Client(st)
+    if not c.login():
+        err(c.last_error or "登录失败")
+        say()
+        info("没登录就这么来：浏览器打开 https://www.icve.com.cn 登录后，")
+        info("  F12 → Console → 敲 localStorage.getItem('token') 复制那一串（JWT），然后")
+        info(f"  {_entry()} login --token <那一串>")
+        raise SystemExit(2)
+    return c
+
+
+def _watch_progress(st: Settings) -> None:
+    """非 dashboard 时也每 2 秒报一下，避免长时间没输出像死了"""
+    if st.dashboard:
+        return
+
+
+# ---------------------------------------------------------------- 命令
+
+
+def cmd_login(args: argparse.Namespace) -> int:
+    st = _load_settings(args)
+    token = (args.token or st.token or "").strip()
+    sso = (args.sso or st.sso_token or "").strip()
+    if not token and not sso:
+        c = Client(st)
+        c.sso_token = sso
+        c.token = token
+        err("没有给 --token 或 --sso")
+        say()
+        info("从浏览器抠 token（推荐）：")
+        info("  1) 浏览器登录 https://www.icve.com.cn")
+        info("  2) F12 → Console → localStorage.getItem('token')")
+        info(f"  3) {_entry()} login --token <复制到的 JWT>")
+        return 2
+
+    st.token = token
+    st.sso_token = sso
+    c = Client(st)
+    if not c.login():
+        err(c.last_error or "token 不可用")
+        return 2
+    save_auth(st.config_path, c.token, sso)
+    ok(f"登录成功：{c.user_name or '(未取到姓名)'}  stu_id={c.stu_id or '(未知)'}")
+    info(f"凭据已写入 {paths.project_dir() / 'state' / 'session.json'}")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    st = _load_settings(args)
+    rule("=")
+    say(f"  配置    : {st.config_path}")
+    say(f"  并发/跳 : {st.jobs} 路 / 单跳 {st.step:g}s / 间隔 {st.delay:g}s")
+    say(f"  风控    : " + ("自适应开" if st.adaptive else "自适应关")
+        + (f"，每 {st.rest_every} 个课件休息 {st.rest_seconds}s" if st.rest_every else ""))
+    rule("=")
+    c = Client(st)
+    if not c.login():
+        err(c.last_error or "没有登录态")
+        info(f"先登录：{_entry()} login --token <JWT>")
+        return 2
+    ok(f"登录有效：{c.user_name}  stu_id={c.stu_id}")
+    info(f"AI 域  ：{'已换票' if c.ensure_ai() else '不可用 — ' + (c.last_error or '')}")
+    info(f"资源库  ：{'已换票' if c.ensure_zyk() else '不可用 — ' + (c.last_error or '')}")
+    report = st.state_dir / "last-run.json"
+    if report.exists():
+        import json
+
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+            cnt = data.get("counts") or {}
+            say()
+            info(f"上次运行：{data.get('time')}  "
+                 f"完成 {cnt.get('ok', 0)}｜跳过 {cnt.get('skip', 0)}｜"
+                 f"失败 {cnt.get('fail', 0)}｜中止 {cnt.get('stopped', 0)}")
+            if data.get("stop_reason"):
+                warn(f"  停因：{data['stop_reason']}")
+        except Exception:  # noqa: BLE001,S110
+            pass
+    return 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    st = _load_settings(args)
+    c = _client(st)
+    courses = c.list_courses()
+    if not courses:
+        warn("一门课都没读到")
+        if c.last_error:
+            info(f"平台说：{c.last_error}")
+        return 2
+    rule("=")
+    for i, course in enumerate(courses, 1):
+        say(f"  {i:>2}. [{course.tag:<6}] {course.name}")
+    rule("=")
+    info(f"共 {len(courses)} 门。刷课：{_entry()} run -c 1,3   全部：-c all")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from . import runner
+
+    st = _load_settings(args)
+    c = _client(st)
+    ok(f"登录有效：{c.user_name or c.stu_id}")
+
+    courses = c.list_courses()
+    if not courses:
+        err("没读到课程")
+        return 2
+    if st.course_type != "all":
+        courses = [x for x in courses if x.kind == st.course_type]
+        if not courses:
+            err(f"没有 {st.course_type} 类型的课程")
+            return 2
+
+    picked_idx = parse_spec(args.courses or st.course_list, len(courses))
+    if not picked_idx:
+        say()
+        rule("=")
+        for i, course in enumerate(courses, 1):
+            say(f"  {i:>2}. [{course.tag:<6}] {course.name}")
+        rule("=")
+        try:
+            raw = input("  选课（留空=全部，可写 1,3 或 2-4）：").strip()
+        except (EOFError, KeyboardInterrupt):
+            say()
+            return 2
+        picked_idx = parse_spec(raw, len(courses))
+        if not picked_idx:
+            info("没选课，退出")
+            return 2
+    picked = [courses[i] for i in picked_idx]
+    ok("已选 " + "、".join(x.name for x in picked))
+
+    cells = runner.collect(st, c, picked)
+    if not cells:
+        err("没有可执行的课件")
+        return 2
+
+    if args.dry_run:
+        say()
+        pending = [x for x in cells if not x.done or st.force]
+        info(f"共 {len(cells)} 个课件，待刷 {len(pending)}，已完成 {len(cells) - len(pending)}")
+        for x in pending[:20]:
+            say(f"    · [{x.course.tag}] {x.course.name} / {x.name} "
+                f"（{x.file_type or '未知类型'}，{x.total_sec:g}s，已 {x.speed:.0f}%）")
+        if len(pending) > 20:
+            say(f"    …… 还有 {len(pending) - 20} 个")
+        say()
+        ok("dry-run：只列任务，不请求上报接口")
+        return 0
+
+    total_beats = sum(
+        (1 if x.is_image else max(1, int((x.total_sec or 1) / max(1.0, st.step))))
+        for x in cells if not x.done or st.force
+    )
+    info(f"预计 {total_beats} 次心跳，按 {st.jobs} 路并发、{st.delay:g}s 间隔，"
+         f"约 {total_beats * max(st.delay, 0.05) / max(1, st.jobs) / 60:.1f} 分钟")
+
+    with dashboard(st.dashboard):
+        summary = runner.run_cells(st, c.token, c.sso_token, cells)
+    runner.print_summary(summary)
+
+    # 资源库刷完要 flush 一下才能看到进度
+    for course in picked:
+        if course.kind == "resource":
+            try:
+                c.zyk_flush(course.course_info_id)
+            except Exception:  # noqa: BLE001,S110
+                pass
+
+    try:
+        p = runner.save_report(st, summary)
+        info(f"本轮报告：{p}")
+    except Exception as exc:  # noqa: BLE001
+        warn(f"写报告失败：{exc}")
+
+    if summary.stopped:
+        return 3
+    return 0 if not summary.failed else 3
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    """单个课件试探：把平台的原始响应打出来，用于排查"""
+    import json
+
+    st = _load_settings(args)
+    c = _client(st)
+    courses = c.list_courses()
+    if not courses:
+        err("没读到课程")
+        return 2
+    idx = parse_spec(args.courses or "1", len(courses))
+    if not idx:
+        err("课程序号不对")
+        return 2
+    course = courses[idx[0]]
+    ok(f"课程：{course.name}（{course.tag}）")
+    info(f"courseId={course.course_id}  courseInfoId={course.course_info_id}  "
+         f"classId={course.class_id}")
+
+    raw = c.request(
+        "zyk" if course.kind == "resource" else ("ai" if course.kind == "mooc" else "zjy2"),
+        "GET",
+        "teacher/courseContent/studyMoudleList" if course.kind == "resource"
+        else ("course/courseDesign/getStudentDesignList" if course.kind == "mooc"
+              else "spoc/courseDesign/study/record"),
+        params={"courseInfoId": course.course_info_id, "courseId": course.course_id,
+                "classId": course.class_id, "level": "1", "parentId": "0"},
+    )
+    say()
+    say(json.dumps(raw, ensure_ascii=False, indent=2)[:3000])
+
+    cells = c.cells(course)
+    say()
+    info(f"解析出 {len(cells)} 个课件" + ("（0 个说明树接口字段对不上，把上面原始响应发我）"
+                                          if not cells else ""))
+    for x in cells[:15]:
+        say(f"    · {x.name}｜{x.file_type}｜{x.total_sec:g}s｜{x.speed:.0f}%｜id={x.cell_id}")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    st = _load_settings(args)
+    rule("=")
+    say("  icve-multi 体检")
+    rule("=")
+    say(f"  Python     : {sys.version.split()[0]}")
+    say(f"  项目目录   : {st.project_dir}")
+    say(f"  配置       : {st.config_path} {'（存在）' if st.config_path.exists() else '（缺失，用默认值）'}")
+    say(f"  pycryptodome: {'OK' if crypto.available() else '缺失（SPOC 心跳要用）'}")
+    try:
+        import httpx
+
+        say(f"  httpx      : {httpx.__version__}")
+    except Exception:  # noqa: BLE001
+        say("  httpx      : 缺失")
+    for name, base in ENDPOINTS.items():
+        try:
+            import httpx
+
+            r = httpx.get(base + "/", timeout=8.0)
+            say(f"  {name:<10} : 可达（HTTP {r.status_code}）")
+        except Exception as exc:  # noqa: BLE001
+            say(f"  {name:<10} : 不可达（{type(exc).__name__}）")
+    rule("=")
+    return 0
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    """离线自检：不联网，跑 tools/check_core.py"""
+    import runpy
+    import subprocess
+
+    script = paths.tool_path("check_core.py")
+    if not script.exists():
+        err(f"找不到自检脚本：{script}")
+        return 2
+    if paths.frozen():
+        # 打包后 sys.executable 就是自己，不能再拉起一次 CLI：直接在本进程里跑
+        try:
+            runpy.run_path(str(script), run_name="__main__")
+            return 0
+        except SystemExit as exc:
+            return int(exc.code or 0)
+    proc = subprocess.run([sys.executable, str(script)], cwd=str(_project_dir()))
+    return proc.returncode
+
+
+# ---------------------------------------------------------------- 参数
+
+
+def build_parser() -> argparse.ArgumentParser:
+    entry = "icve-multi.exe" if paths.frozen() else "icve-multi.bat"
+    p = argparse.ArgumentParser(
+        prog="icve-multi",
+        description="智慧职教（ICVE）刷课工具：SPOC / MOOC / 资源库",
+        epilog=f"例：{entry} run -c all -j 2",
+    )
+    p.add_argument("-C", "--config", default="", help="config.ini 路径")
+    p.add_argument("-j", "--jobs", type=int, default=None, help="并发路数")
+    p.add_argument("-l", "--limit", type=int, default=None, help="本轮时间上限（分钟）")
+    p.add_argument("--force", action="store_true", help="已完成的课件也重刷")
+    p.add_argument("-t", "--type", default=None,
+                   choices=["all", "spoc", "mooc", "resource"], help="只刷某类课程")
+    p.add_argument("-v", "--verbose", action="store_true")
+
+    sub = p.add_subparsers(dest="cmd", metavar="<命令>")
+
+    sp = sub.add_parser("login", help="保存登录态")
+    sp.add_argument("--token", default="", help="bearer token（JWT）")
+    sp.add_argument("--sso", default="", help="sso 票（可选）")
+    sp.set_defaults(func=cmd_login)
+
+    sp = sub.add_parser("list", help="列课程")
+    sp.set_defaults(func=cmd_list)
+
+    sp = sub.add_parser("run", help="开刷")
+    sp.add_argument("-c", "--courses", default="", help="课程序号：1 / 1,3 / 2-4 / all")
+    sp.add_argument("--dry-run", action="store_true", help="只列任务，不真刷")
+    sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("status", help="登录态 + 上次结果")
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("probe", help="单课程试探，打印平台原始响应")
+    sp.add_argument("-c", "--courses", default="1", help="课程序号")
+    sp.add_argument("--cell", default="", help="（预留）")
+    sp.set_defaults(func=cmd_probe)
+
+    sp = sub.add_parser("doctor", help="环境体检")
+    sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("selftest", help="离线自检")
+    sp.set_defaults(func=cmd_selftest)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    _fix_console_encoding()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 1
+    try:
+        return int(args.func(args) or 0)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    except KeyboardInterrupt:
+        say()
+        info("已中断")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
