@@ -427,9 +427,15 @@ def cmd_mooc(args: argparse.Namespace) -> int:
         ok("只读完成：没有发出任何上报请求（要真刷加 --brush）")
         return 0
 
-    # ---- 真刷（第一次尝试：先小范围）
-    from . import runner as R
+    # ---- 真刷：按模式决定"像不像人"
     from . import stealth
+    from .console import clear_status, dashboard, progress_count, progress_reset, set_status
+
+    mode = (args.mode or "normal").lower()
+    # 每跳申报多少秒：fast 模式整段一跳
+    beat = float(args.beat or st.step)
+    pace = {"human": 2.6, "normal": float(st.delay), "fast": 0.0}.get(mode, float(st.delay))
+    work = max(1, min(int(args.workers or (4 if mode == "fast" else st.jobs)), 8))
 
     todo = [x for x in cells if (not x.done or args.force)]
     if args.cells:
@@ -438,72 +444,113 @@ def cmd_mooc(args: argparse.Namespace) -> int:
         ok("全部课件都已完成，没有要刷的")
         return 0
 
-    total_beats = 0
-    bad = 0
+    # 先在本地算好每个课件的「还差多少秒」——平台只加不减，差多少补多少才精确
+    credited: dict[str, float] = {}
+    for row in c.study_rows(course):
+        sid = str(row.get("sourceId") or "")
+        try:
+            credited[sid] = float(row.get("studyDurations") or 0)
+        except (TypeError, ValueError):
+            credited[sid] = 0.0
+
+    plan_all: list[tuple[object, float, float]] = []   # (cell, target_total, remaining)
     for cell in todo:
         real = float(cell.video_time or 0)
         if args.seconds:
-            sec = float(args.seconds)
+            target = float(args.seconds)
         elif real > 0:
-            sec = real                       # 视频：严格按真实时长，记录才对得上
+            target = real
         elif cell.is_image:
-            sec = 1.0
+            target = 1.0
         else:
-            sec = st.doc_seconds             # 文档类平台不给时长，用配置值
-        cell.raw["_target"] = max(1.0, sec)
-        if real > 0 and abs(sec - real) > 1:
-            bad += 1
-        total_beats += 1 if cell.is_image else max(1, int(round(sec / max(1.0, st.step))))
-    if bad and args.seconds:
-        warn(f"{bad} 个视频的申报时长和真实时长不一致（用了 --seconds {args.seconds:g}）")
-        info("想让学习记录 = 视频时长，去掉 --seconds 再跑")
+            target = st.doc_seconds
+        have = credited.get(cell.node_id, 0.0)
+        remaining = max(0.0, target - have) if not args.force else max(beat, target - have)
+        if remaining <= 0.5:
+            info(f"  跳过 {cell.label[:30]}（已有 {have:.0f}s ≥ 视频 {target:.0f}s）")
+            progress_count("skip", 0.0)
+            continue
+        plan_all.append((cell, target, remaining))
 
+    if not plan_all:
+        ok("没有需要补的课件")
+        return 0
+
+    total_beats = 0
+    for _cell, _target, remaining in plan_all:
+        if _cell.is_image:
+            total_beats += 1
+        else:
+            total_beats += max(1, int(-(-remaining // beat)))
     say()
-    info(f"要刷 {len(todo)} 个课件，约 {total_beats} 次上报，间隔 {st.delay:g}s")
-    info("（每跳 5 秒、末跳补齐余数，累计学习时长 == 视频时长）")
-    if args.force:
-        warn("--force 会让已完成的学习记录继续累加（平台只加不减），非修正旧记录别用")
-    gov = stealth.Governor(st.jobs, adaptive=st.adaptive, base_delay=st.delay,
-                           min_delay=min(0.05, st.delay))
-    stealth.set_current(gov)
-    from .console import dashboard, progress_count, progress_reset, set_status, clear_status
+    info(f"要刷 {len(plan_all)} 个课件，约 {total_beats} 次上报")
+    info(f"模式 {mode}：每跳 {beat:g}s，跳间隔 {pace:g}s，并发 {work}")
+    if mode == "human":
+        info("（human：1.5~2 倍速的节奏，最像人，慢）")
+    elif mode == "fast":
+        warn("（fast：整段一跳，请求最少但最不像人，平台若做离线分析最显眼）")
 
-    progress_reset(len(todo), jobs=1)
-    done_ok = 0
-    with dashboard(st.dashboard):
-        for i, cell in enumerate(todo, 1):
-            target = float(cell.raw["_target"])
-            step = max(1.0, st.step)
-            # plan: [(位置, 这一跳记多少秒)]，末跳补齐余数，保证累计 == 视频时长
-            plan: list[tuple[float, float]] = [(1.0, 1.0)] if cell.is_image else []
-            if not cell.is_image:
-                n = max(1, int(-(-target // step)))      # ceil
-                for k in range(n):
-                    pos = min(target, (k + 1) * step)
-                    dur = step if k < n - 1 else max(0.01, target - step * (n - 1))
-                    plan.append((pos, dur))
-            set_status("M1", label=cell.label[:20], state="run  ", pct=0)
-            beats = 0
-            for pos, dur in plan:
-                if c.submit(course, cell, pos, target, duration=dur):
-                    beats += 1
-                else:
-                    warn(f"上报失败：{cell.label} — {c.last_error}")
-                    break
-                set_status("M1", pct=min(100.0, pos * 100.0 / max(target, 1)))
-                gov.sleep_between()
-            clear_status("M1")
-            status = "ok" if beats == len(plan) else "fail"
-            progress_count(status, 0)
-            if status == "ok":
-                done_ok += 1
+    gov = stealth.Governor(work, adaptive=st.adaptive, base_delay=pace,
+                           min_delay=min(0.05, pace) if pace else 0.0)
+    stealth.set_current(gov)
+
+    import queue as _q
+    import threading as _th
+    import time as _t
+
+    queue_: "_q.Queue[tuple[object, float, float] | None]" = _q.Queue()
+    for item in plan_all:
+        queue_.put(item)
+    lock = _th.Lock()
+    stat = {"ok": 0, "fail": 0}
+    progress_reset(len(plan_all), jobs=work)
+
+    def worker(no: int) -> None:
+        name = f"W{no}"
+        while True:
+            try:
+                item = queue_.get_nowait()
+            except _q.Empty:
+                return
+            cell, target, remaining = item
+            set_status(name, label=cell.label[:18], state="run  ", pct=0)
+            n = 1 if cell.is_image else max(1, int(-(-remaining // beat)))
+            sent = 0.0
+            ok_all = True
+            for k in range(n):
+                pos = min(target, (credited.get(cell.node_id, 0.0) + sent + beat))
+                dur = beat if k < n - 1 else max(0.01, min(beat, remaining - sent))
+                if cell.is_image:
+                    pos, dur = 1.0, 1.0
+                if not c.submit(course, cell, pos, target, duration=dur):
+                    _t.sleep(1.0)
+                    if not c.submit(course, cell, pos, target, duration=dur):
+                        with lock:
+                            stat["fail"] += 1
+                            progress_count("fail", 0.0)
+                        warn(f"{name} 上报失败：{cell.label[:24]} — {c.last_error}")
+                        ok_all = False
+                        break
+                sent += dur
+                set_status(name, pct=min(100.0, sent * 100.0 / max(remaining, 1)))
+                if pace:
+                    _t.sleep(pace * stealth.random.uniform(0.8, 1.25))
+            clear_status(name)
+            if ok_all:
+                with lock:
+                    stat["ok"] += 1
+                    progress_count("ok", 0.0)
                 gov.note_ok()
-                ok(f"[{i}/{len(todo)}] {cell.label} — {beats} 跳完成")
-            else:
-                warn(f"[{i}/{len(todo)}] {cell.label} — 只成功 {beats}/{len(plan)} 跳")
-            if i < len(todo) and st.delay:
-                gov.sleep_between()
+
+    threads = [_th.Thread(target=worker, args=(i + 1,), daemon=True) for i in range(work)]
+    with dashboard(st.dashboard):
+        for th_ in threads:
+            th_.start()
+        for th_ in threads:
+            th_.join()
     stealth.set_current(None)
+    done_ok = stat["ok"]
+    todo = [x[0] for x in plan_all]
 
     say()
     ok(f"本轮：成功 {done_ok}/{len(todo)}")
@@ -514,13 +561,14 @@ def cmd_mooc(args: argparse.Namespace) -> int:
     checked = 0
     say()
     info("对账（学习记录 vs 视频时长）：")
+    targets = {x[0].node_id: x[1] for x in plan_all}
     for cell in todo[:20]:
         row = rows_after.get(cell.node_id) or {}
         try:
             rec = float(row.get("studyDurations") or 0)
         except (TypeError, ValueError):
             rec = 0.0
-        real = float(cell.video_time or cell.raw.get("_target") or 0)
+        real = float(cell.video_time or targets.get(cell.node_id) or 0)
         if real <= 0:
             continue
         checked += 1
@@ -638,7 +686,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--cells", type=int, default=0, help="只刷前 N 个课件（试水用）")
     sp.add_argument("--seconds", type=float, default=0,
                     help="强制申报多少秒（试水用；会和学习记录不符，正常别给）")
-    sp.add_argument("--force", action="store_true", help="已完成的也重刷（修正旧的错误记录）")
+    sp.add_argument("--force", action="store_true", help="已完成的也重刷（平台只加不减，慎用）")
+    sp.add_argument("--mode", default="normal", choices=["human", "normal", "fast"],
+                    help="human=像人但慢 normal=折中 fast=整段一跳(最快最显眼)")
+    sp.add_argument("--beat", type=float, default=0, help="每跳申报多少秒（默认 step=5）")
+    sp.add_argument("--workers", type=int, default=0, help="并发路数（默认 fast=4，其它按 jobs）")
     sp.set_defaults(func=cmd_mooc)
 
     sp = sub.add_parser("doctor", help="环境体检")
