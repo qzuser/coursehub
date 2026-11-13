@@ -27,28 +27,80 @@ from .console import dashboard, err, info, ok, rule, say, warn
 # ---------------------------------------------------------------- 基建
 
 
-def _fix_console_encoding() -> None:
-    """让输出编码去匹配当前控制台，而不是硬塞 UTF-8
+def _console_info() -> dict[str, Any]:
+    """当前编码环境，doctor 会把这些原样打出来"""
+    info: dict[str, Any] = {
+        "console_cp": 0,
+        "stream": getattr(sys.stdout, "encoding", "?") or "?",
+        "isatty": False,
+        "override": os.environ.get("ICVE_ENCODING", ""),
+    }
+    try:
+        info["isatty"] = bool(sys.stdout.isatty())
+    except Exception:  # noqa: BLE001,S110
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
 
-    Windows 中文控制台是 cp936，PyInstaller/Python 默认可能写 UTF-8，
-    在 cmd 窗口和 PowerShell 管道里都会变成乱码。这里直接问系统要代码页。
+            info["console_cp"] = int(ctypes.windll.kernel32.GetConsoleOutputCP() or 0)
+        except Exception:  # noqa: BLE001,S110
+            pass
+    return info
+
+
+def _fix_console_encoding() -> None:
+    """让"写出去的字节"和"控制台怎么解码"一致
+
+    这套东西在中文 Windows 上有三种常见组合，任何一种错位都是满屏乱码：
+
+    | 控制台代码页 | Python 用什么编码写 | 结果 |
+    |---|---|---|
+    | 936   | cp936 | 正常 |
+    | 65001 | utf-8 | 正常 |
+    | 936   | utf-8 | 乱码（最常见） |
+    | 65001 | cp936 | 乱码 |
+
+    所以策略是**先把控制台切到 65001，再按 utf-8 写**——两边强制一致；
+    写管道/重定向（非终端）时不给人家改控制台，按当前代码页写，
+    这样 PowerShell / cmd 重定向也能正常显示。
+
+    还嫌不对就手动指定：
+        set ICVE_ENCODING=gbk      （中文控制台老式字体）
+        set ICVE_ENCODING=utf-8
     """
     if os.name != "nt":
         return
+    override = (os.environ.get("ICVE_ENCODING") or "").strip().lower()
     try:
-        import ctypes
+        is_tty = bool(sys.stdout.isatty())
+    except Exception:  # noqa: BLE001
+        is_tty = False
 
-        cp = int(ctypes.windll.kernel32.GetConsoleOutputCP() or 0)
-        if cp <= 0:
-            return
-        enc = f"cp{cp}"
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.reconfigure(encoding=enc, errors="replace")  # type: ignore[union-attr]
-            except Exception:  # noqa: BLE001,S110
-                pass
-    except Exception:  # noqa: BLE001,S110
-        pass
+    enc = ""
+    if override in ("gbk", "cp936", "936", "ansi"):
+        enc = "gbk"
+    elif override in ("utf-8", "utf8", "65001", "u8"):
+        enc = "utf-8"
+    else:
+        try:
+            import ctypes
+
+            if is_tty:
+                # 终端：直接把代码页切成 65001，之后一律 utf-8，两边锁死
+                ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+                enc = "utf-8"
+            else:
+                cp = int(ctypes.windll.kernel32.GetConsoleOutputCP() or 0)
+                enc = f"cp{cp}" if cp > 0 else "gbk"
+        except Exception:  # noqa: BLE001
+            enc = "utf-8" if is_tty else "gbk"
+
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding=enc, errors="replace")  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001,S110
+            pass
 
 
 def _entry() -> str:
@@ -305,6 +357,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     say("  icve-multi 体检")
     rule("=")
     say(f"  Python     : {sys.version.split()[0]}")
+    ci = _console_info()
+    say(f"  控制台代码页: {ci['console_cp'] or '未知'}｜输出流编码: {ci['stream']}"
+        f"｜终端: {'是' if ci['isatty'] else '否（重定向）'}"
+        + (f"｜强制: {ci['override']}" if ci["override"] else ""))
+    say(f"  编码自检   : 中文 ｜ ¥ ｜ ─ ｜ ✓" + "  ← 这行不乱码就说明编码对上了")
     say(f"  项目目录   : {st.project_dir}")
     say(f"  配置       : {st.config_path} {'（存在）' if st.config_path.exists() else '（缺失，用默认值）'}")
     say(f"  pycryptodome: {'OK' if crypto.available() else '缺失（SPOC 心跳要用）'}")

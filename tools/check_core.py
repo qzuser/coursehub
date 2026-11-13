@@ -329,7 +329,64 @@ def test_plan() -> None:
     check(plan(603, 5)[-1] == 603, "除不尽时末跳仍精确")
 
 
-# ---------------------------------------------------------------- 8. 汇总
+def test_encoding() -> None:
+    """控制台编码：tty 强制 65001+utf-8，非 tty 跟随代码页，环境变量可覆盖"""
+    print("8) 控制台编码选择")
+    import io
+    import os as _os
+    import sys as _sys
+
+    import app.__main__ as M
+
+    class FakeOut(io.StringIO):
+        def __init__(self, tty: bool) -> None:
+            super().__init__()
+            self._tty = tty
+            self.enc = "?"
+
+        def isatty(self) -> bool:
+            return self._tty
+
+        def reconfigure(self, encoding="utf-8", errors="strict") -> None:
+            self.enc = encoding
+
+    saved = (_sys.stdout, _sys.stderr)
+    saved_env = _os.environ.get("ICVE_ENCODING")
+    got: dict[str, str] = {}
+    try:
+        def probe(name: str, tty: bool, env: str | None) -> None:
+            out = FakeOut(tty)
+            _sys.stdout, _sys.stderr = out, FakeOut(tty)  # type: ignore[assignment]
+            if env is None:
+                _os.environ.pop("ICVE_ENCODING", None)
+            else:
+                _os.environ["ICVE_ENCODING"] = env
+            M._fix_console_encoding()
+            got[name] = out.enc
+
+        probe("tty", True, None)
+        probe("pipe", False, None)
+        probe("force_gbk", False, "gbk")
+        probe("force_utf8", True, "utf-8")
+    finally:
+        _sys.stdout, _sys.stderr = saved  # type: ignore[assignment]
+        if saved_env is None:
+            _os.environ.pop("ICVE_ENCODING", None)
+        else:
+            _os.environ["ICVE_ENCODING"] = saved_env
+
+    # 断言放在恢复 stdout 之后，否则 print 会被吞进假流里
+    check(got["tty"] in ("utf-8", "cp65001"), f"终端里强制 utf-8（{got['tty']}）")
+    check(got["pipe"].startswith("cp") or got["pipe"] in ("gbk", "utf-8"),
+          f"重定向时跟随代码页（{got['pipe']}）")
+    check(got["force_gbk"] == "gbk", "ICVE_ENCODING=gbk 能强制 GBK")
+    check(got["force_utf8"] == "utf-8", "ICVE_ENCODING=utf-8 能强制 UTF-8")
+
+    info = M._console_info()
+    check("console_cp" in info and "stream" in info, "doctor 能读到控制台信息")
+
+
+# ---------------------------------------------------------------- 9. 汇总
 
 
 def main() -> int:
@@ -343,6 +400,7 @@ def main() -> int:
     test_stealth()
     test_console()
     test_plan()
+    test_encoding()
     print()
     if FAILS:
         print(f"[!!] {len(FAILS)} 项未通过：" + "；".join(FAILS))
