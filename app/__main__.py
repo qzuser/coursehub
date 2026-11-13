@@ -431,7 +431,7 @@ def cmd_mooc(args: argparse.Namespace) -> int:
     from . import runner as R
     from . import stealth
 
-    todo = [x for x in cells if not x.done]
+    todo = [x for x in cells if (not x.done or args.force)]
     if args.cells:
         todo = todo[: max(1, int(args.cells))]
     if not todo:
@@ -439,13 +439,30 @@ def cmd_mooc(args: argparse.Namespace) -> int:
         return 0
 
     total_beats = 0
+    bad = 0
     for cell in todo:
-        sec = float(args.seconds) if args.seconds else (cell.video_time or st.doc_seconds)
+        real = float(cell.video_time or 0)
+        if args.seconds:
+            sec = float(args.seconds)
+        elif real > 0:
+            sec = real                       # 视频：严格按真实时长，记录才对得上
+        elif cell.is_image:
+            sec = 1.0
+        else:
+            sec = st.doc_seconds             # 文档类平台不给时长，用配置值
         cell.raw["_target"] = max(1.0, sec)
+        if real > 0 and abs(sec - real) > 1:
+            bad += 1
         total_beats += 1 if cell.is_image else max(1, int(round(sec / max(1.0, st.step))))
+    if bad and args.seconds:
+        warn(f"{bad} 个视频的申报时长和真实时长不一致（用了 --seconds {args.seconds:g}）")
+        info("想让学习记录 = 视频时长，去掉 --seconds 再跑")
 
     say()
     info(f"要刷 {len(todo)} 个课件，约 {total_beats} 次上报，间隔 {st.delay:g}s")
+    info("（每跳 5 秒、末跳补齐余数，累计学习时长 == 视频时长）")
+    if args.force:
+        warn("--force 会让已完成的学习记录继续累加（平台只加不减），非修正旧记录别用")
     gov = stealth.Governor(st.jobs, adaptive=st.adaptive, base_delay=st.delay,
                            min_delay=min(0.05, st.delay))
     stealth.set_current(gov)
@@ -457,17 +474,18 @@ def cmd_mooc(args: argparse.Namespace) -> int:
         for i, cell in enumerate(todo, 1):
             target = float(cell.raw["_target"])
             step = max(1.0, st.step)
-            plan = [1.0] if cell.is_image else []
+            # plan: [(位置, 这一跳记多少秒)]，末跳补齐余数，保证累计 == 视频时长
+            plan: list[tuple[float, float]] = [(1.0, 1.0)] if cell.is_image else []
             if not cell.is_image:
-                pos = 0.0
-                n = max(1, int(round(target / step)))
+                n = max(1, int(-(-target // step)))      # ceil
                 for k in range(n):
-                    pos = target if k == n - 1 else min(target, pos + step)
-                    plan.append(pos)
+                    pos = min(target, (k + 1) * step)
+                    dur = step if k < n - 1 else max(0.01, target - step * (n - 1))
+                    plan.append((pos, dur))
             set_status("M1", label=cell.label[:20], state="run  ", pct=0)
             beats = 0
-            for pos in plan:
-                if c.submit(course, cell, pos, target):
+            for pos, dur in plan:
+                if c.submit(course, cell, pos, target, duration=dur):
                     beats += 1
                 else:
                     warn(f"上报失败：{cell.label} — {c.last_error}")
@@ -489,9 +507,34 @@ def cmd_mooc(args: argparse.Namespace) -> int:
 
     say()
     ok(f"本轮：成功 {done_ok}/{len(todo)}")
-    info("回读确认：")
+
+    # 回读：学习记录里记的秒数 vs 视频真实时长
+    rows_after = {str(r.get("sourceId")): r for r in c.study_rows(course)}
+    mismatch = 0
+    checked = 0
+    say()
+    info("对账（学习记录 vs 视频时长）：")
+    for cell in todo[:20]:
+        row = rows_after.get(cell.node_id) or {}
+        try:
+            rec = float(row.get("studyDurations") or 0)
+        except (TypeError, ValueError):
+            rec = 0.0
+        real = float(cell.video_time or cell.raw.get("_target") or 0)
+        if real <= 0:
+            continue
+        checked += 1
+        flag = "一致" if abs(rec - real) <= max(2.0, real * 0.02) else "不一致"
+        if flag == "不一致":
+            mismatch += 1
+        mark = "[OK]" if flag == "一致" else "[!!]"
+        say(f"    {mark} {cell.label[:34]:<34} 记录 {rec:6.0f}s / 视频 {real:6.0f}s  {flag}")
+    if len(todo) > 20:
+        say(f"    …… 只看了前 20 个（共 {len(todo)}）")
     done_after = c.done_ids(course)
     info(f"  平台记已完成 {len(done_after)} 个（刷之前 {len(done)} 个）")
+    if checked and mismatch:
+        warn(f"{mismatch}/{checked} 个对不上——多半是之前用 --seconds 刷过，加 --force 重刷即可")
     return 0 if done_ok == len(todo) else 3
 
 
@@ -593,7 +636,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--course", default="", help="课程序号：1 / 1,3")
     sp.add_argument("--brush", action="store_true", help="真的上报（默认关）")
     sp.add_argument("--cells", type=int, default=0, help="只刷前 N 个课件（试水用）")
-    sp.add_argument("--seconds", type=float, default=0, help="每个课件申报多少秒（试水用，默认按视频时长）")
+    sp.add_argument("--seconds", type=float, default=0,
+                    help="强制申报多少秒（试水用；会和学习记录不符，正常别给）")
+    sp.add_argument("--force", action="store_true", help="已完成的也重刷（修正旧的错误记录）")
     sp.set_defaults(func=cmd_mooc)
 
     sp = sub.add_parser("doctor", help="环境体检")

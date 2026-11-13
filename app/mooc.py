@@ -319,7 +319,8 @@ class MoocClient:
 
     # ------------------------------------------------------------ 上报（默认不调用）
 
-    def submit(self, course: Course, cell: Cell, actual: float, total: float) -> bool:
+    def submit(self, course: Course, cell: Cell, actual: float, total: float,
+               duration: float | None = None) -> bool:
         """MOOC 心跳：`POST course/studyRecord`
 
         **用户明确要求先别刷**，所以这里只实现不调用；CLI 要 `--brush` 才进来。
@@ -333,7 +334,7 @@ class MoocClient:
             "resourceTotalNum": round(total, 2),
             "sourceId": cell.node_id,
             "speed": 100.0,
-            "studyDuration": round(total, 2),
+            "studyDuration": round(duration if duration is not None else total, 2),
             "totalNum": round(total, 2),
         }
         r = self.http.post(f"{AI}/course/studyRecord", json=record,
