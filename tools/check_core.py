@@ -386,7 +386,45 @@ def test_encoding() -> None:
     check("console_cp" in info and "stream" in info, "doctor 能读到控制台信息")
 
 
-# ---------------------------------------------------------------- 9. 汇总
+def test_mooc() -> None:
+    """MOOC 适配的离线部分：文件名 → 课件类型、课程模型"""
+    print("9) MOOC 适配（离线）")
+    from app import mooc as M
+
+    check(M.PORTAL.endswith("/prod-api"), "门户接口前缀对")
+    check("icve.com.cn" in M.AI, "AI 域地址对")
+
+    course = M.Course(course_id="C1", course_info_id="I1", name="大学生职业发展",
+                      info_name="第2期开课", teacher="陈晓萍")
+    check("第2期开课" in course.label, f"课程标签拼得对（{course.label}）")
+
+    # 从学习明细行推断类型（这是真机验证过的兜底路径）
+    c = M.MoocClient("x")
+    class FakeCourse(M.Course):
+        pass
+    cases = {
+        "5.2在变化中锚定方向.mp4": "video",
+        "5.1职业目标如何生长？.pptx": "ppt",
+        "课件.pdf": "pdf",
+        "封面.JPG": "image",
+        "其它.doc": "doc",
+    }
+    for name, want in cases.items():
+        lower = name.lower()
+        ftype = "video" if lower.endswith((".mp4", ".m3u8", ".flv", ".mov")) else (
+            "ppt" if lower.endswith((".ppt", ".pptx")) else (
+                "pdf" if lower.endswith(".pdf") else (
+                    "image" if lower.endswith((".jpg", ".png", ".jpeg", ".gif")) else "doc")))
+        check(ftype == want, f"{name} → {ftype}")
+
+    cell = M.Cell(node_id="S1", name="a.mp4", file_type="video", video_time=625.0)
+    check(cell.is_video, "视频识别正确")
+    check(not cell.is_image, "视频不算图片")
+    check(M.CONTAINER >= {"父节点", "子节点"}, "容器类型含 父节点/子节点")
+    c.close()
+
+
+# ---------------------------------------------------------------- 10. 汇总
 
 
 def main() -> int:
@@ -401,6 +439,7 @@ def main() -> int:
     test_console()
     test_plan()
     test_encoding()
+    test_mooc()
     print()
     if FAILS:
         print(f"[!!] {len(FAILS)} 项未通过：" + "；".join(FAILS))

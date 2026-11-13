@@ -367,6 +367,69 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mooc(args: argparse.Namespace) -> int:
+    """MOOC 学院：门户列课 + AI 域拉章节/课件/进度
+
+    默认**只读**；`--brush` 才会上报（用户要求：程序写完再试）。
+    """
+    from . import mooc as M
+
+    st = _load_settings(args)
+    sso = (args.sso or st.sso_token or st.token or "").strip()
+    if not sso:
+        err("没有 sso 票：先 login --token <浏览器 localStorage 里的 token>")
+        return 2
+    c = M.MoocClient(sso)
+    if not c.login():
+        err(c.last_error or "登录失败")
+        return 2
+    ok(f"登录有效：{c.user_name or '(未取到姓名)'}（门户票 + AI 域票都拿到了）")
+
+    courses = c.my_courses()
+    if not courses:
+        warn("门户里没有 MOOC 课程（mooc/myCourse 与 mooc/myLearn 都是空的）")
+        return 2
+    rule("=")
+    for i, x in enumerate(courses, 1):
+        say(f"  {i:>2}. {x.label}" + (f"  —— {x.teacher}" if x.teacher else ""))
+    rule("=")
+    info(f"共 {len(courses)} 门 MOOC")
+
+    if not args.course:
+        info("展开某一门看课件：icve-multi.exe mooc --course 1")
+        return 0
+
+    pick = parse_spec(str(args.course), len(courses))
+    if not pick:
+        err("--course 序号不对")
+        return 2
+    course = courses[pick[0]]
+    say()
+    info(f"展开：{course.label}")
+    cells = c.cells(course)
+    done = c.done_ids(course)
+    for cell in cells:
+        cell.done = cell.node_id in done
+    info(f"  共 {len(cells)} 个课件，平台记已完成 {len(done)} 个")
+    say()
+    for cell in cells[:40]:
+        mark = "[OK]" if cell.done else "    "
+        extra = f"{cell.video_time:g}s" if cell.video_time else cell.file_type
+        say(f"    {mark} {cell.label}  ({extra})")
+    if len(cells) > 40:
+        say(f"    …… 还有 {len(cells) - 40} 个")
+
+    rows = c.study_rows(course)
+    info(f"  学习明细接口返回 {len(rows)} 行")
+
+    if args.brush:
+        warn("--brush 会真的上报学习记录（本版按要求先不跑）")
+        return 0
+    say()
+    ok("只读完成：没有发出任何上报请求")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     st = _load_settings(args)
     rule("=")
@@ -459,6 +522,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-c", "--courses", default="1", help="课程序号")
     sp.add_argument("--cell", default="", help="（预留）")
     sp.set_defaults(func=cmd_probe)
+
+    sp = sub.add_parser("mooc", help="MOOC 学院：列课 / 展开课件（默认只读）")
+    sp.add_argument("--sso", default="", help="sso 票（默认用 session.json 里的）")
+    sp.add_argument("--course", default="", help="课程序号：1 / 1,3")
+    sp.add_argument("--brush", action="store_true", help="真的上报（默认关）")
+    sp.set_defaults(func=cmd_mooc)
 
     sp = sub.add_parser("doctor", help="环境体检")
     sp.set_defaults(func=cmd_doctor)
