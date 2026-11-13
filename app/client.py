@@ -57,6 +57,7 @@ class Cell:
     speed: float = 0.0            # 平台已记录完成度 0-100
     is_image: bool = False
     skippable: str = ""           # 非课件类（作业/测验/考试/讨论）：有心跳也没意义
+    dur_known: bool = False       # total_sec 是从视频头里量出来的，还是兜底值
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -160,8 +161,39 @@ class Client:
                 return ""
         return ""
 
+    @staticmethod
+    def looks_like_jwt(value: str) -> bool:
+        """JWT 是 a.b.c 三段；UUID/短串是 sso 票，必须先换票"""
+        v = (value or "").strip()
+        return v.count(".") == 2 and len(v) > 40
+
     def login(self) -> bool:
-        """应用 bearer token → 拉用户信息 → 从 JWT 取 stu_id"""
+        """应用登录态 → 拉用户信息 → 从 JWT 取 stu_id
+
+        平台这边有两种东西，长得完全不一样：
+
+        | 你手上是什么 | 长相 | 怎么用 |
+        |---|---|---|
+        | localStorage 里的 `token` | `c5db5613-d5f1-4e8a-...`（UUID） | **它是 sso 票**，得先 `auth/passLogin?token=<它>` 换成 JWT |
+        | passLogin 换回来的 `access_token` | `eyJhbGciOiJIUzUxMiJ9.xxx.yyy`（JWT） | 直接 `Authorization: Bearer <它>` |
+
+        拿 UUID 硬当 Bearer 用，服务端会回 `{"code":500,"msg":"内部服务器错误"}`——
+        所以这里自动判断，别让人猜。
+        """
+        if self.token and not self.looks_like_jwt(self.token):
+            # 手上是 sso 票：先换票
+            self.sso_token = self.sso_token or self.token
+            data = self.get("auth/passLogin", {"token": self.sso_token}, timeout=15)
+            tok = self._extract_token(data)
+            if tok:
+                self.token = tok
+            else:
+                self.last_error = "sso 票换 token 失败" + (
+                    f"：{(data or {}).get('msg') or (data or {}).get('data', {}).get('notAllowLoginMsg', '')}"
+                    if data else ""
+                )
+                return False
+
         if not self.token and self.sso_token:
             data = self.get("auth/passLogin", {"token": self.sso_token}, timeout=15)
             self.token = self._extract_token(data)
@@ -201,23 +233,30 @@ class Client:
             return ""
 
     def _pass_login(self, domain: str) -> tuple[bool, str]:
-        """用一个已有 token/sso 票换指定域的票"""
+        """用一个已有的 sso 票换指定域的票
+
+        坑：`auth/passLogin` 必须用 **sso 票**，而且不能带主域的 `Authorization`
+        （带着它去换 AI 域，平台回 `用户信息为空！`；资源库回 `统一用户请求失败！`）。
+        所以这里显式去掉 Authorization 再发。
+        """
         auth = self.sso_token or self.token
         if not auth:
             return False, "本地没有 token"
-        headers = {}
-        if domain == "zyk":
-            headers["Referer"] = "https://zyk.icve.com.cn/"
-        data = self.request(domain, "GET", "auth/passLogin", params={"token": auth},
-                            timeout=15)
+        self.http.headers.pop("Authorization", None)
+        try:
+            data = self.request(domain, "GET", "auth/passLogin", params={"token": auth},
+                                timeout=15)
+        finally:
+            if self.token:
+                self.http.headers["Authorization"] = f"Bearer {self.token}"
         tok = self._extract_token(data)
         if not tok:
             msg = ""
             if isinstance(data, dict):
-                msg = str(data.get("msg") or data.get("notAllowLoginMsg") or "")
+                msg = str(data.get("msg") or "")
                 inner = data.get("data")
-                if not msg and isinstance(inner, dict):
-                    msg = str(inner.get("notAllowLoginMsg") or "")
+                if isinstance(inner, dict):
+                    msg = str(inner.get("notAllowLoginMsg") or msg)
             return False, msg or "换票被拒"
         if domain == "ai":
             self.ai_token = tok
@@ -377,7 +416,7 @@ class Client:
             for node in self._spoc_level(course, level, parent):
                 nid = str(node.get("id") or "")
                 ftype = str(node.get("fileType") or "")
-                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                if not self._is_container(ftype):
                     leaves.append(self._make_cell(course, node))
                 else:
                     walk(level + 1, nid, depth + 1)
@@ -404,7 +443,7 @@ class Client:
                 if not isinstance(node, dict):
                     continue
                 ftype = str(node.get("fileType") or "")
-                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                if not self._is_container(ftype):
                     leaves.append(self._make_cell(course, node))
                 else:
                     walk(str(node.get("id") or ""), depth + 1)
@@ -412,7 +451,7 @@ class Client:
         if nodes:
             for n in nodes:
                 ftype = str(n.get("fileType") or "")
-                if ftype and ftype not in ("子节点", "文件夹", "目录"):
+                if not self._is_container(ftype):
                     leaves.append(self._make_cell(course, n))
                 else:
                     walk(str(n.get("id") or "0"))
@@ -441,7 +480,7 @@ class Client:
                 if not isinstance(node, dict):
                     continue
                 ftype = str(node.get("fileType") or "")
-                if ftype in ("子节点", "文件夹", "目录", ""):
+                if self._is_container(ftype):
                     walk(str(node.get("id") or ""), level + 1, depth + 1)
                 else:
                     leaves.append(self._make_cell(course, node))
@@ -457,12 +496,25 @@ class Client:
 
     # ---------------------------------------------------------------- 课件模型
 
+    # 平台的 fileType 实测取值为小写英文：video / ppt / pdf / doc / image …
     IMAGE_TYPES = {
         "图片", "img", "image", "jpg", "jpeg", "png", "gif", "bmp", "webp",
     }
+    VIDEO_TYPES = {"video", "mp4", "音频", "audio", "mp3"}
+    DOC_TYPES = {"ppt", "pptx", "pdf", "doc", "docx", "txt", "xls", "xlsx", "文档"}
     SKIP_TYPES = {
         "作业", "测验", "考试", "讨论", "课堂活动", "签到",
+        "homework", "exam", "quiz", "topic", "discussion",
     }
+    # 目录层：父节点 / 子节点 都是"还要往里走"的
+    CONTAINER_TYPES = {"父节点", "子节点", "文件夹", "目录", "folder", "catalog"}
+
+    def _is_container(self, ftype: str) -> bool:
+        """这一层节点是不是"还得往下翻"的目录"""
+        f = (ftype or "").strip()
+        if not f:
+            return True
+        return f in self.CONTAINER_TYPES
 
     def _make_cell(self, course: Course, node: dict) -> Cell:
         ftype = str(node.get("fileType") or "")
@@ -485,11 +537,12 @@ class Client:
             if v > 0:
                 speed = v
                 break
-        is_video = any(k in ftype for k in ("视频", "video", "音频", "audio"))
-        is_image = ftype.lower() in {t.lower() for t in self.IMAGE_TYPES}
+        low = ftype.lower()
+        is_video = low in self.VIDEO_TYPES or any(k in ftype for k in ("视频", "音频"))
+        is_image = low in {t.lower() for t in self.IMAGE_TYPES}
         skippable = ""
         for key in self.SKIP_TYPES:
-            if key and key in ftype:
+            if key and (key in ftype or key.lower() in low):
                 skippable = f"{key}类没有心跳口径，跳过"
                 break
         if is_image:
@@ -503,6 +556,7 @@ class Client:
             total = self.s.doc_seconds
         return Cell(
             course=course,
+            dur_known=raw_sec > 0,
             cell_id=str(node.get("id") or ""),
             name=name,
             file_type=ftype,
@@ -511,8 +565,84 @@ class Client:
             speed=speed,
             is_image=is_image,
             skippable=skippable,
-            raw=node,
+            raw={**node, "_file_url": self.file_url(node)},
         )
+
+    # ---------------------------------------------------------------- 媒体时长
+
+    @staticmethod
+    def file_url(node: dict) -> str:
+        """从节点的 fileUrl 里取出**能直接下**的地址
+
+        实测：`fileUrl` 是一段 JSON 字符串，里面有三个地址——
+        - `ossGenUrl` …/gen_zyk/…  这个 **404**（要签名）
+        - `ossOriUrl` …/zyk/…      这个 **206 正常**，Range 请求也能用
+        所以优先 ossOriUrl。
+        """
+        raw = node.get("fileUrl")
+        if isinstance(raw, dict):
+            return str(raw.get("ossOriUrl") or raw.get("ossGenUrl") or "")
+        s = str(raw or "").strip()
+        if not s:
+            return ""
+        if s.startswith("{"):
+            try:
+                data = json.loads(s)
+                return str(data.get("ossOriUrl") or data.get("ossGenUrl") or "")
+            except Exception:  # noqa: BLE001
+                return ""
+        return s if s.startswith("http") else ""
+
+    def video_duration(self, url: str) -> float:
+        """读 mp4 头里的 mvhd 拿真实时长（秒）；拿不到返回 0
+
+        moov 可能在文件头也可能在尾部，两头各取 256 KB 找 `mvhd`。
+        mvhd 布局：'mvhd' 之后 → version(1) flags(3)；v0: timescale@+16, duration@+20；
+        v1: timescale@+20, duration@+24。
+        """
+        import struct
+
+        cache = getattr(self, "_dur_cache", None)
+        if cache is None:
+            cache = self._dur_cache = {}
+        if url in cache:
+            return cache[url]
+        if not url:
+            return 0.0
+
+        def parse(buf: bytes) -> float:
+            i = buf.find(b"mvhd")
+            while i >= 0:
+                try:
+                    ver = buf[i + 4]
+                    if ver == 1:
+                        ts, dur = struct.unpack(">IQ", buf[i + 20:i + 32])
+                    else:
+                        ts, dur = struct.unpack(">II", buf[i + 16:i + 24])
+                    if ts and dur:
+                        return float(dur) / float(ts)
+                except Exception:  # noqa: BLE001
+                    pass
+                i = buf.find(b"mvhd", i + 4)
+            return 0.0
+
+        secs = 0.0
+        try:
+            head = self.http.get(url, headers={"Range": "bytes=0-262143"}, timeout=20.0)
+            if head.status_code in (200, 206):
+                secs = parse(head.content)
+            if not secs:
+                size = int(head.headers.get("content-length") or 0)
+                if size > 262144:
+                    tail = self.http.get(
+                        url, headers={"Range": f"bytes={size-262144}-"}, timeout=20.0
+                    )
+                    if tail.status_code in (200, 206):
+                        secs = parse(tail.content)
+        except Exception:  # noqa: BLE001
+            secs = 0.0
+        cache[url] = secs
+        return secs
 
     # ---------------------------------------------------------------- 进度上报
 

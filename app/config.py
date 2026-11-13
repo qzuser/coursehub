@@ -26,6 +26,7 @@ DEFAULTS: dict[str, dict[str, str]] = {
         "force": "false",           # 已满的课件也重刷
         "dashboard": "true",
         "verify": "true",           # 刷完回读一次进度确认
+        "probe_duration": "true",   # 视频时长从 mp4 头里量（量不到用 video_seconds）
     },
     "auth": {
         "token": "",                # bearer token（localStorage 里那个 JWT）
@@ -79,6 +80,7 @@ class Settings:
     force: bool = False
     dashboard: bool = True
     verify: bool = True
+    probe_duration: bool = True
 
     # [auth]
     token: str = ""
@@ -160,6 +162,7 @@ def load(path: str | Path) -> Settings:
         force=_b(parser["common"].get("force", "false")),
         dashboard=_b(parser["common"].get("dashboard", "true")),
         verify=_b(parser["common"].get("verify", "true")),
+        probe_duration=_b(parser["common"].get("probe_duration", "true")),
         token=parser["auth"].get("token", "").strip(),
         sso_token=parser["auth"].get("sso_token", "").strip(),
         cookie=parser["auth"].get("cookie", "").strip(),

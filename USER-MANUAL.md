@@ -77,7 +77,11 @@ icve-multi\
 localStorage.getItem('token')
 ```
 
-3. 复制返回的整串（形如 `eyJhbGciOiJIUzI1NiJ9.eyJ...`，两个点），然后：
+3. 复制返回的整串。它可能是 **UUID（sso 票）**，也可能是 **JWT**——两种都能直接喂给工具：
+   - UUID → 工具自动 `auth/passLogin` 换成 access_token
+   - JWT → 直接用
+
+   （直接拿 UUID 当 Bearer 会被平台回 `500 内部服务器错误`，工具已经替你处理了。）
 
 ```bat
 icve-multi.bat login --token eyJhbGciOiJIUzI1NiJ9.eyJ...

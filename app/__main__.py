@@ -170,8 +170,10 @@ def cmd_login(args: argparse.Namespace) -> int:
     if not c.login():
         err(c.last_error or "token 不可用")
         return 2
-    save_auth(st.config_path, c.token, sso)
+    save_auth(st.config_path, c.token, c.sso_token or sso)
     ok(f"登录成功：{c.user_name or '(未取到姓名)'}  stu_id={c.stu_id or '(未知)'}")
+    if c.sso_token and c.sso_token != c.token:
+        info("（输入的是 sso 票，已换成 access_token 并两个都存下了）")
     info(f"凭据已写入 {paths.project_dir() / 'state' / 'session.json'}")
     return 0
 
@@ -267,6 +269,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not cells:
         err("没有可执行的课件")
         return 2
+    if st.probe_duration:
+        try:
+            runner.resolve_durations(c, cells)
+        except Exception as exc:  # noqa: BLE001
+            warn(f"量时长失败（不影响刷课，用兜底值）：{exc}")
 
     if args.dry_run:
         say()

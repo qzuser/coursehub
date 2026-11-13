@@ -180,6 +180,7 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
     q: queue.Queue[Cell | None] = queue.Queue()
     for c in pending:
         q.put(c)
+    deadline = (time.time() + settings.limit * 60) if settings.limit else 0.0
     stop = threading.Event()
     lock = threading.Lock()
     rest_lock = threading.Lock()
@@ -207,6 +208,11 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
             stop.set()
             return
         while not stop.is_set():
+            if deadline and time.time() > deadline:
+                with lock:
+                    state["stop_reason"] = f"到了时间上限（{settings.limit} 分钟）"
+                stop.set()
+                break
             if quota.exhausted():
                 with lock:
                     state["stop_reason"] = f"到了每日上限（{settings.max_per_day} 个课件）"
@@ -337,6 +343,39 @@ def save_report(settings: Settings, summary: Summary) -> Any:
     }
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+def resolve_durations(client: Client, cells: list[Cell], workers: int = 8) -> int:
+    """视频时长：平台的树里不给长度，只有 fileUrl。读 mp4 头里的 mvhd 量出来。
+
+    量到了就用真实值（申报才像人看过的），量不到保留 video_seconds 兜底。
+    """
+    todo = [c for c in cells
+            if not c.is_image and not c.skippable and not c.dur_known
+            and c.raw.get("_file_url")]
+    if not todo:
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+
+    info(f"量视频时长：{len(todo)} 个 …")
+    done = [0]
+    lock = threading.Lock()
+
+    def one(cell: Cell) -> None:
+        secs = client.video_duration(cell.raw.get("_file_url", ""))
+        if secs > 1:
+            cell.total_sec = round(secs * client.s.time_factor, 2)
+            cell.dur_known = True
+        with lock:
+            done[0] += 1
+            if done[0] % 20 == 0 or done[0] == len(todo):
+                info(f"  已量 {done[0]}/{len(todo)}")
+
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as pool:
+        list(pool.map(one, todo))
+    got = sum(1 for c in todo if c.dur_known)
+    info(f"  量到 {got}/{len(todo)} 个真实时长" + ("，其余用兜底值" if got < len(todo) else ""))
+    return got
 
 
 def collect(settings: Settings, client: Client, courses: list[Course]) -> list[Cell]:
