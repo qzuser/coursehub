@@ -216,8 +216,13 @@ def cmd_list(args: argparse.Namespace) -> int:
     st = _load_settings(args)
     c = _client(st)
     courses = c.list_courses()
+    st_ = getattr(c, "list_stats", {}) or {}
     if not courses:
         warn("一门课都没读到")
+        info(f"SPOC/职教云 {st_.get('spoc', 0)} 门｜MOOC 学院 {st_.get('mooc', 0)} 门"
+             f"｜资源库 {st_.get('resource', 0)} 门")
+        for n in st_.get("notes") or []:
+            warn(n)
         if c.last_error:
             info(f"平台说：{c.last_error}")
         return 2
@@ -225,6 +230,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     for i, course in enumerate(courses, 1):
         say(f"  {i:>2}. [{course.tag:<6}] {course.name}")
     rule("=")
+    info(f"SPOC/职教云 {st_.get('spoc', 0)} 门｜MOOC 学院 {st_.get('mooc', 0)} 门"
+         f"｜资源库 {st_.get('resource', 0)} 门")
+    for n in st_.get("notes") or []:
+        warn(n)
     info(f"共 {len(courses)} 门。刷课：{_entry()} run -c 1,3   全部：-c all")
     return 0
 

@@ -289,8 +289,15 @@ class Client:
     # ---------------------------------------------------------------- 课程列表
 
     def list_courses(self) -> list[Course]:
+        """三门后台都问一遍，并把每门后台各自回了多少记在 self.list_stats 里
+
+        为什么要记：用户看到"只有 2 门"时，得能一眼分清是
+        「平台就给了 2 门」还是「某一门后台没读到」——后者要给原始原因。
+        """
         out: list[Course] = []
         seen: set[str] = set()
+        stats: dict[str, Any] = {"spoc": 0, "mooc": 0, "resource": 0, "notes": []}
+        self.list_stats = stats
 
         def add(c: Course) -> None:
             if c.token in seen:
@@ -307,6 +314,7 @@ class Client:
         if not rows:
             rows = self._rows(self.get("spoc/courseInfoStudent/app/myCourseList",
                                        {"pageNum": 1, "pageSize": 100})) or []
+        stats["spoc"] = len([r for r in rows if isinstance(r, dict)])
         for r in rows:
             if not isinstance(r, dict):
                 continue
@@ -323,6 +331,9 @@ class Client:
         mooc = self.get("spoc/course/mooc/getMyCourseList",
                         {"pageNum": 1, "pageSize": 100, "type": "1"})
         mrows = self._rows(mooc)
+        stats["mooc"] = len(mrows) if isinstance(mrows, list) else 0
+        if isinstance(mooc, dict) and mooc.get("code") not in (200, None):
+            stats["notes"].append(f"MOOC 学院返回 {mooc.get('code')}：{mooc.get('msg', '')}")
         if isinstance(mrows, list):
             for r in mrows:
                 if not isinstance(r, dict):
@@ -337,10 +348,15 @@ class Client:
                 ))
 
         # 资源库
+        if not self.ensure_zyk():
+            stats["notes"].append(f"资源库换票失败：{self.last_error}")
         if self.ensure_zyk():
             zyk = self.get("teacher/courseInfoStudent/myCourseList",
                            {"pageNum": 1, "pageSize": 100}, domain="zyk")
             zrows = self._rows(zyk)
+            stats["resource"] = len(zrows) if isinstance(zrows, list) else 0
+            if isinstance(zyk, dict) and zyk.get("code") not in (200, None):
+                stats["notes"].append(f"资源库返回 {zyk.get('code')}：{zyk.get('msg', '')}")
             if isinstance(zrows, list):
                 for r in zrows:
                     if not isinstance(r, dict):

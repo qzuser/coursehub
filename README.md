@@ -87,6 +87,23 @@ icve-multi.bat run -c all -j 2          :: 全部，2 路并发
 
 不想敲命令就双击 **`一键刷课.cmd`**，出中文菜单（1 贴 token / 2 看课 / 3 开刷 / 4 演练 / 5 状态 / 6 体检 / 7 自检）。
 
+## 课程是从哪来的
+
+`list` 会同时问三个后台，并把各自条数打出来：
+
+```
+  · SPOC/职教云 2 门｜MOOC 学院 0 门｜资源库 0 门
+```
+
+| 来源 | 接口 | 是什么课 |
+|---|---|---|
+| SPOC / 职教云 | `spoc/courseInfoStudent/myCourseList` | 老师把你加进班级的课 |
+| MOOC 学院 | `spoc/course/mooc/getMyCourseList` | 自己报名的公开课 |
+| 资源库 | `teacher/courseInfoStudent/myCourseList` | 加入的专业教学资源库 |
+
+资源库首页能搜到的那些课（`teacher/courseInfo/list`）是**平台公开目录**，不是个人课程，
+所以不计入。
+
 ## 命令一览
 
 | 命令 | 干什么 |
