@@ -44,6 +44,17 @@ zhs-multi/                     icve-multi/
   config.ini + .bat   ──────►    同款
 ```
 
+## 两个版本
+
+| 版本 | 内容 | 什么时候用 |
+|---|---|---|
+| **单文件版** | 只有 `icve-multi.exe`（26 MB） | 双击出菜单，什么都不用配。拷到 U 盘就能用 |
+| 完整版 | exe + `一键刷课.exe` + `config.ini` + 教程 | 想改配置、想要启动器 |
+
+exe 里已经打进了 Python 3.14 运行时、`VCRUNTIME140.dll`、`ucrtbase.dll`、pycryptodome 的 C 扩展
+（`pyi-archive_viewer -l` 能看到 `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll` / `ucrtbase.dll` 都在包里），
+所以在**没装 Python、没装 VC++ 运行库**的干净 Windows 10/11 上也能直接跑。
+
 ## 快速开始（3 步）
 
 **1. 装依赖**（一次性）

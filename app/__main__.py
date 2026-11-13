@@ -393,13 +393,101 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("selftest", help="离线自检")
     sp.set_defaults(func=cmd_selftest)
 
+    sp = sub.add_parser("menu", help="进交互菜单（双击 exe 时自动进）")
+    sp.set_defaults(func=lambda a: _menu())
+
     return p
+
+
+def _menu() -> int:
+    """双击 exe（没有参数）时的交互菜单
+
+    这样**一个 icve-multi.exe 就够用**，不用再配启动器：双击出菜单，
+    带参数还是走命令行。
+    """
+    while True:
+        say("=" * 66)
+        say("   智慧职教（ICVE）刷课工具  ·  SPOC / MOOC / 资源库")
+        say("=" * 66)
+        say("   1. 保存登录态（贴 token）")
+        say("   2. 看有哪些课")
+        say("   3. 开刷（全部课程）")
+        say("   4. 只演练不真刷")
+        say("   5. 看登录态 / 上次结果")
+        say("   6. 环境体检")
+        say("   7. 离线自检")
+        say("   0. 退出")
+        say("=" * 66)
+        say("   直接回车 = 5（只看状态，不会误开刷）")
+        say("")
+        try:
+            choice = input("  选一个（0-7）：").strip() or "5"
+        except (EOFError, KeyboardInterrupt):
+            say()
+            return 0
+
+        args = argparse.Namespace(config="", jobs=None, limit=None, force=False,
+                                  verbose=False, type=None, cmd="", func=None)
+        try:
+            if choice == "0":
+                return 0
+            if choice == "1":
+                say("")
+                say("  浏览器登录 https://www.icve.com.cn 后：F12 → Console，敲")
+                say("      localStorage.getItem('token')")
+                say("  把引号里那一整串（JWT，两个点）粘到这里：")
+                try:
+                    token = input("\n  token> ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    say()
+                    return 0
+                args.token, args.sso = token, ""
+                code = cmd_login(args)
+            elif choice == "2":
+                code = cmd_list(args)
+            elif choice == "3":
+                try:
+                    spec = input("\n  课程序号（留空=全部，可写 1,3 或 2-4）：").strip()
+                except (EOFError, KeyboardInterrupt):
+                    say()
+                    return 0
+                args.courses, args.dry_run = spec or "all", False
+                code = cmd_run(args)
+            elif choice == "4":
+                args.courses, args.dry_run = "all", True
+                code = cmd_run(args)
+            elif choice == "5":
+                code = cmd_status(args)
+            elif choice == "6":
+                code = cmd_doctor(args)
+            elif choice == "7":
+                code = cmd_selftest(args)
+            else:
+                warn(f"看不懂这个选项：{choice}")
+                code = 1
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+        except KeyboardInterrupt:
+            say()
+            return 130
+        say("")
+        try:
+            input("  按回车回到菜单…")
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        say("")
+        if code not in (0, 2, 3):
+            return code
 
 
 def main(argv: list[str] | None = None) -> int:
     _fix_console_encoding()
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # 双击（没有参数）直接进菜单：一个 exe 就能用，不用配启动器
+    if not raw and sys.stdin is not None and sys.stdin.isatty():
+        return _menu()
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
     if not getattr(args, "func", None):
         parser.print_help()
         return 1

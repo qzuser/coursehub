@@ -22,7 +22,7 @@ DEFAULTS: dict[str, dict[str, str]] = {
         "video_seconds": "600",     # 视频类但树里没给时长时的兜底
         "threshold": "100",         # 进度到多少算完成
         "limit": "0",               # 本轮时间上限（分钟，0=不限）
-        "delay": "0.3",             # 两次心跳之间的间隔（秒）
+        "delay": "0.12",            # 两次心跳之间的间隔（秒）
         "force": "false",           # 已满的课件也重刷
         "dashboard": "true",
         "verify": "true",           # 刷完回读一次进度确认
@@ -156,7 +156,7 @@ def load(path: str | Path) -> Settings:
         video_seconds=float(parser["common"].get("video_seconds", "600") or 600),
         threshold=float(parser["common"].get("threshold", "100") or 100),
         limit=int(parser["common"].get("limit", "0") or 0),
-        delay=float(parser["common"].get("delay", "0.3") or 0.3),
+        delay=float(parser["common"].get("delay", "0.12") or 0.12),
         force=_b(parser["common"].get("force", "false")),
         dashboard=_b(parser["common"].get("dashboard", "true")),
         verify=_b(parser["common"].get("verify", "true")),
