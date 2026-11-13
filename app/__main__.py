@@ -422,12 +422,77 @@ def cmd_mooc(args: argparse.Namespace) -> int:
     rows = c.study_rows(course)
     info(f"  学习明细接口返回 {len(rows)} 行")
 
-    if args.brush:
-        warn("--brush 会真的上报学习记录（本版按要求先不跑）")
+    if not args.brush:
+        say()
+        ok("只读完成：没有发出任何上报请求（要真刷加 --brush）")
         return 0
+
+    # ---- 真刷（第一次尝试：先小范围）
+    from . import runner as R
+    from . import stealth
+
+    todo = [x for x in cells if not x.done]
+    if args.cells:
+        todo = todo[: max(1, int(args.cells))]
+    if not todo:
+        ok("全部课件都已完成，没有要刷的")
+        return 0
+
+    total_beats = 0
+    for cell in todo:
+        sec = float(args.seconds) if args.seconds else (cell.video_time or st.doc_seconds)
+        cell.raw["_target"] = max(1.0, sec)
+        total_beats += 1 if cell.is_image else max(1, int(round(sec / max(1.0, st.step))))
+
     say()
-    ok("只读完成：没有发出任何上报请求")
-    return 0
+    info(f"要刷 {len(todo)} 个课件，约 {total_beats} 次上报，间隔 {st.delay:g}s")
+    gov = stealth.Governor(st.jobs, adaptive=st.adaptive, base_delay=st.delay,
+                           min_delay=min(0.05, st.delay))
+    stealth.set_current(gov)
+    from .console import dashboard, progress_count, progress_reset, set_status, clear_status
+
+    progress_reset(len(todo), jobs=1)
+    done_ok = 0
+    with dashboard(st.dashboard):
+        for i, cell in enumerate(todo, 1):
+            target = float(cell.raw["_target"])
+            step = max(1.0, st.step)
+            plan = [1.0] if cell.is_image else []
+            if not cell.is_image:
+                pos = 0.0
+                n = max(1, int(round(target / step)))
+                for k in range(n):
+                    pos = target if k == n - 1 else min(target, pos + step)
+                    plan.append(pos)
+            set_status("M1", label=cell.label[:20], state="run  ", pct=0)
+            beats = 0
+            for pos in plan:
+                if c.submit(course, cell, pos, target):
+                    beats += 1
+                else:
+                    warn(f"上报失败：{cell.label} — {c.last_error}")
+                    break
+                set_status("M1", pct=min(100.0, pos * 100.0 / max(target, 1)))
+                gov.sleep_between()
+            clear_status("M1")
+            status = "ok" if beats == len(plan) else "fail"
+            progress_count(status, 0)
+            if status == "ok":
+                done_ok += 1
+                gov.note_ok()
+                ok(f"[{i}/{len(todo)}] {cell.label} — {beats} 跳完成")
+            else:
+                warn(f"[{i}/{len(todo)}] {cell.label} — 只成功 {beats}/{len(plan)} 跳")
+            if i < len(todo) and st.delay:
+                gov.sleep_between()
+    stealth.set_current(None)
+
+    say()
+    ok(f"本轮：成功 {done_ok}/{len(todo)}")
+    info("回读确认：")
+    done_after = c.done_ids(course)
+    info(f"  平台记已完成 {len(done_after)} 个（刷之前 {len(done)} 个）")
+    return 0 if done_ok == len(todo) else 3
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -527,6 +592,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--sso", default="", help="sso 票（默认用 session.json 里的）")
     sp.add_argument("--course", default="", help="课程序号：1 / 1,3")
     sp.add_argument("--brush", action="store_true", help="真的上报（默认关）")
+    sp.add_argument("--cells", type=int, default=0, help="只刷前 N 个课件（试水用）")
+    sp.add_argument("--seconds", type=float, default=0, help="每个课件申报多少秒（试水用，默认按视频时长）")
     sp.set_defaults(func=cmd_mooc)
 
     sp = sub.add_parser("doctor", help="环境体检")
