@@ -76,8 +76,10 @@ class ApiError(RuntimeError):
 class Client:
     def __init__(self, settings: Settings) -> None:
         self.s = settings
-        self.token = settings.token or ""
-        self.sso_token = settings.sso_token or ""
+        # 先在构造函数里洗一遍：脏 token 会带着引号进 Authorization 头，
+        # 平台看到 `Bearer 'xxx'` 只会回一句含糊的「参数异常！」
+        self.token = self.clean_token(settings.token)
+        self.sso_token = self.clean_token(settings.sso_token)
         self.ai_token = ""
         self.zyk_token = ""
         self.user: dict[str, Any] = {}
@@ -88,17 +90,21 @@ class Client:
         self._ai_tried = False
         self._zyk_tried = False
 
+        # 注意：这里**不能**带 Origin/Referer 指向门户。
+        # 拿门户的 Referer 去请求 zjy2 的 auth/passLogin，平台会回
+        # 「您的页面长时间未刷新，请重新登录！」——看着像票过期，其实是跨站被拒。
+        # Referer 按域在 request() 里补。
         headers = {
             "User-Agent": settings.user_agent,
             "Accept": "application/json, text/plain, */*",
-            "Origin": "https://www.icve.com.cn",
-            "Referer": "https://www.icve.com.cn/",
         }
         if settings.cookie:
             headers["Cookie"] = settings.cookie
         self.http = httpx.Client(headers=headers, timeout=20.0, follow_redirects=True)
         if self.token:
             self.http.headers["Authorization"] = f"Bearer {self.token}"
+        else:
+            self.http.headers.pop("Authorization", None)
 
     # ---------------------------------------------------------------- 基础请求
 
@@ -110,7 +116,13 @@ class Client:
                 params: dict | None = None, body: Any = None,
                 timeout: float = 20.0) -> dict | None:
         url = self._url(domain, path)
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {
+            "Referer": {
+                "zjy2": "https://zjy2.icve.com.cn/",
+                "ai": "https://ai.icve.com.cn/",
+                "zyk": "https://zyk.icve.com.cn/",
+            }.get(domain, "https://www.icve.com.cn/")
+        }
         if domain == "zyk" and self.zyk_token:
             headers["Authorization"] = f"Bearer {self.zyk_token}"
             headers["Referer"] = "https://zyk.icve.com.cn/icve-study/courseDetailed"
@@ -161,6 +173,42 @@ class Client:
                 return ""
         return ""
 
+    # 平台拒绝换票时的原话 → 人话（实测 2026-11-16）
+    LOGIN_HINTS = {
+        "参数异常": "这个值不是有效的 sso 票。常见原因：复制时带了引号/换行，"
+                   "或者复制成了别的 key（要的是 localStorage 里 token 那一项）",
+        "长时间未刷新": "sso 票过期了，平台要求重新登录：浏览器刷新一下页面再取一次",
+        "Token无效": "票无效（可能已过期或被顶掉），重新登录后再取",
+        "用户信息为空": "票换到了，但对面说用户信息为空——通常还是票过期，重登一次",
+        "统一用户请求失败": "资源库域换票失败，通常是票过期，重登一次",
+    }
+
+    @classmethod
+    def explain(cls, msg: str) -> str:
+        for key, hint in cls.LOGIN_HINTS.items():
+            if key in (msg or ""):
+                return hint
+        return ""
+
+    @staticmethod
+    def clean_token(value: str) -> str:
+        """把用户粘进来的东西洗干净
+
+        从浏览器复制常带的脏东西：外层引号（`'eyJ...'`）、首尾空白、换行、
+        零宽字符、`Bearer ` 前缀、结尾的逗号或分号。带着它们发给平台，
+        平台只会回一句「参数异常！」——用户根本看不出是自己多复制了一个引号。
+        """
+        s = str(value or "")
+        for ch in ("\u200b", "\ufeff", "\u00a0", "\n", "\r", "\t"):
+            s = s.replace(ch, "")
+        s = s.strip()
+        while len(s) >= 2 and s[0] in "'\"`\u201c\u201d\u2018\u2019" and s[-1] in "'\"`\u201c\u201d\u2018\u2019":
+            s = s[1:-1].strip()
+        s = s.strip("'\"`")
+        if s.lower().startswith("bearer "):
+            s = s[7:].strip()
+        return s.strip().rstrip(",;").strip()
+
     @staticmethod
     def looks_like_jwt(value: str) -> bool:
         """JWT 是 a.b.c 三段；UUID/短串是 sso 票，必须先换票"""
@@ -180,18 +228,34 @@ class Client:
         拿 UUID 硬当 Bearer 用，服务端会回 `{"code":500,"msg":"内部服务器错误"}`——
         所以这里自动判断，别让人猜。
         """
+        self.token = self.clean_token(self.token)
+        self.sso_token = self.clean_token(self.sso_token)
+        # 洗完之后头里那个旧值也得跟着变，否则发出去的是 `Bearer 'xxx'`
+        if self.token:
+            self.http.headers["Authorization"] = f"Bearer {self.token}"
+        else:
+            self.http.headers.pop("Authorization", None)
         if self.token and not self.looks_like_jwt(self.token):
             # 手上是 sso 票：先换票
-            self.sso_token = self.sso_token or self.token
+            # 注意：**这次给的值优先**。session.json 里可能还躺着上次的旧票，
+            # `or` 会让旧票顶掉新票，于是永远报"长时间未刷新"——这个坑踩过。
+            self.sso_token = self.token
             data = self.get("auth/passLogin", {"token": self.sso_token}, timeout=15)
             tok = self._extract_token(data)
             if tok:
                 self.token = tok
             else:
-                self.last_error = "sso 票换 token 失败" + (
-                    f"：{(data or {}).get('msg') or (data or {}).get('data', {}).get('notAllowLoginMsg', '')}"
-                    if data else ""
+                raw = ""
+                if isinstance(data, dict):
+                    inner = data.get("data")
+                    raw = str(data.get("msg") or "")
+                    if isinstance(inner, dict):
+                        raw = str(inner.get("notAllowLoginMsg") or raw)
+                hint = self.explain(raw)
+                self.last_error = f"sso 票换 token 失败：{raw or '无响应'}" + (
+                    f"\n      原因：{hint}" if hint else ""
                 )
+                self.login_raw = raw
                 return False
 
         if not self.token and self.sso_token:

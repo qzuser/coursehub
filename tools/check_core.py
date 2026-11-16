@@ -386,9 +386,35 @@ def test_encoding() -> None:
     check("console_cp" in info and "stream" in info, "doctor 能读到控制台信息")
 
 
+def test_token_input() -> None:
+    """登录输入清洗 + 平台拒绝原因翻译（这两个坑都实测踩过）"""
+    print("9) 登录输入清洗")
+    from app.client import Client
+
+    cases = [
+        ("'32179e00-011d-487d-a022-9dee24f6e53e'", "32179e00-011d-487d-a022-9dee24f6e53e"),
+        ('"abc-123"', "abc-123"),
+        ("  eyJx.y.z\n", "eyJx.y.z"),
+        ("Bearer eyJx.y.z", "eyJx.y.z"),
+        ("eyJx.y.z,", "eyJx.y.z"),
+        ("\ufefftok\u200b", "tok"),
+        ("tok\u00a0", "tok"),
+    ]
+    for raw, want in cases:
+        got = Client.clean_token(raw)
+        check(got == want, f"清洗 {raw!r} → {got!r}")
+
+    check(Client.looks_like_jwt("a.b.c" + "x" * 40), "JWT 认得出来")
+    check(not Client.looks_like_jwt("32179e00-011d-487d-a022-9dee24f6e53e"), "UUID 不当 JWT")
+
+    check("不是有效的 sso 票" in Client.explain("参数异常！"), "参数异常 → 提示怎么取票")
+    check("过期" in Client.explain("您的页面长时间未刷新，请重新登录！"), "长时间未刷新 → 提示过期")
+    check(Client.explain("完全无关的话") == "", "无关消息不硬翻译")
+
+
 def test_mooc() -> None:
     """MOOC 适配的离线部分：文件名 → 课件类型、课程模型"""
-    print("9) MOOC 适配（离线）")
+    print("10) MOOC 适配（离线）")
     from app import mooc as M
 
     check(M.PORTAL.endswith("/prod-api"), "门户接口前缀对")
@@ -424,7 +450,7 @@ def test_mooc() -> None:
     c.close()
 
 
-# ---------------------------------------------------------------- 10. 汇总
+# ---------------------------------------------------------------- 11. 汇总
 
 
 def main() -> int:
@@ -439,6 +465,7 @@ def main() -> int:
     test_console()
     test_plan()
     test_encoding()
+    test_token_input()
     test_mooc()
     print()
     if FAILS:
