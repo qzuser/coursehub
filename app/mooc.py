@@ -32,8 +32,10 @@ MOOC 跟职教云不是一个后台，**一次登录要换两张票**：
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -112,7 +114,9 @@ class MoocClient:
         self.last_error = ""
         self.http = httpx.Client(
             headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*"},
-            timeout=25.0, follow_redirects=True,
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=16),
+            follow_redirects=True,
         )
         if cookie:
             for part in cookie.split(";"):
@@ -125,18 +129,95 @@ class MoocClient:
 
     # ------------------------------------------------------------ 登录
 
+    def _cache_file(self) -> "Path | None":
+        base = getattr(self, "state_dir", None)
+        if base is None:
+            return None
+        p = Path(base) / "mooc_token.json"
+        return p
+
+    def save_cache(self) -> None:
+        p = self._cache_file()
+        if p is None:
+            return
+        import json as _json
+
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(_json.dumps(
+                {"sso": self.sso, "portal_token": self.portal_token,
+                 "ai_token": self.ai_token, "user_name": self.user_name,
+                 "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")},
+                ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001,S110
+            pass
+
+    def try_cache(self) -> bool:
+        """先用上次换好的票试一下，能通就不再打换票接口（那接口会限流）"""
+        p = self._cache_file()
+        if p is None or not p.exists():
+            return False
+        import json as _json
+
+        try:
+            data = _json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return False
+        if str(data.get("sso") or "") != self.sso:
+            return False
+        ai = str(data.get("ai_token") or "")
+        portal = str(data.get("portal_token") or "")
+        if not ai or not portal:
+            return False
+        self.ai_token = ai
+        self.portal_token = portal
+        self.user_name = str(data.get("user_name") or "")
+        self.http.cookies.set("token", self.sso, domain="www.icve.com.cn")
+        self.http.cookies.set("zhzj-Token", portal, domain="www.icve.com.cn")
+        self.http.headers["Authorization"] = f"Bearer {portal}"
+        # 用最轻的只读接口验证
+        try:
+            r = self.http.get(f"{AI}/course/studyRecord/completed/courseware",
+                              params={"courseInfoId": "-", "courseId": "-"},
+                              headers=self._ai_headers(), timeout=12.0)
+            body = r.json()
+            if isinstance(body, dict) and body.get("code") in (200, 500):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        self.ai_token = ""
+        self.portal_token = ""
+        return False
+
     def login(self) -> bool:
         if not self.sso:
             self.last_error = "没有 sso 票（就是浏览器 localStorage 里的那个 token）"
             return False
-        # 1) 门户票
-        r = self.http.post(f"{PORTAL}/uc/passLogin", params={"token": self.sso},
-                           headers={"isToken": "false",
-                                    "Referer": "https://www.icve.com.cn/userCenter"})
-        try:
-            d = r.json()
-        except Exception:  # noqa: BLE001
-            d = {}
+        if self.try_cache():
+            return True        # 上次换好的票还能用，不打换票接口
+        # 1) 门户票（实测会限流：ReadTimeout / 502，退避重试 3 次）
+        d: dict = {}
+        last_exc: Exception | None = None
+        for attempt, wait in enumerate((0, 5, 12)):
+            if wait:
+                time.sleep(wait)
+            try:
+                r = self.http.post(
+                    f"{PORTAL}/uc/passLogin", params={"token": self.sso},
+                    headers={"isToken": "false",
+                             "Referer": "https://www.icve.com.cn/userCenter"})
+                d = r.json()
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                d = {}
+        if last_exc is not None:
+            self.last_error = (
+                f"连不上门户（{type(last_exc).__name__}）：重试 3 次仍失败，"
+                "多半是被限流了，等 1~2 分钟再跑"
+            )
+            return False
         if d.get("code") != 200 or not d.get("data"):
             self.last_error = f"门户换票失败：{d.get('msg') or r.status_code}"
             return False
@@ -146,21 +227,51 @@ class MoocClient:
         self.http.headers["Authorization"] = f"Bearer {self.portal_token}"
 
         # 2) AI 域票
-        r2 = self.http.get(f"{AI}/auth/passLogin", params={"token": self.sso},
-                           headers={"Referer": "https://ai.icve.com.cn/"})
         try:
+            r2 = self.http.get(f"{AI}/auth/passLogin", params={"token": self.sso},
+                               headers={"Referer": "https://ai.icve.com.cn/"})
             d2 = r2.json()
-        except Exception:  # noqa: BLE001
-            d2 = {}
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"连不上 AI 域（{type(exc).__name__}）：网络慢或被限流，稍等再试"
+            return False
         self.ai_token = str((d2.get("data") or {}).get("access_token") or "")
         if not self.ai_token:
             self.last_error = f"AI 域换票失败：{d2.get('msg') or r2.status_code}"
             return False
 
-        info = self.http.get(f"{PORTAL}/getInfo").json()
-        u = (info.get("user") or {}) if isinstance(info, dict) else {}
-        self.user_name = str(u.get("realName") or u.get("nickName") or u.get("userName") or "")
+        try:
+            info = self.http.get(f"{PORTAL}/getInfo").json()
+            u = (info.get("user") or {}) if isinstance(info, dict) else {}
+            self.user_name = str(u.get("realName") or u.get("nickName") or u.get("userName") or "")
+        except Exception:  # noqa: BLE001,S110
+            self.user_name = ""      # 拿不到姓名不影响刷课
+        self.save_cache()
         return True
+
+    def fork(self) -> "MoocClient":
+        """复制一份**独立连接池**的客户端，给并发线程用
+
+        httpx.Client 虽然号称线程安全，但多线程同时复用同一批 keep-alive 连接
+        实测会冒出 ReadTimeout / ConnectionState 之类的错。每线程一份最省心。
+        """
+        c = MoocClient.__new__(MoocClient)
+        c.sso = self.sso
+        c.portal_token = self.portal_token
+        c.ai_token = self.ai_token
+        c.user_name = self.user_name
+        c.last_error = ""
+        c.http = httpx.Client(
+            headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*"},
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
+            follow_redirects=True,
+        )
+        try:
+            for ck in self.http.cookies.jar:
+                c.http.cookies.set(ck.name, ck.value, domain=ck.domain)
+        except Exception:  # noqa: BLE001,S110
+            pass
+        return c
 
     def _ai_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.ai_token}",
@@ -337,12 +448,18 @@ class MoocClient:
             "studyDuration": round(duration if duration is not None else total, 2),
             "totalNum": round(total, 2),
         }
-        r = self.http.post(f"{AI}/course/studyRecord", json=record,
-                           headers=self._ai_headers())
+        try:
+            r = self.http.post(f"{AI}/course/studyRecord", json=record,
+                               headers=self._ai_headers())
+        except Exception as exc:  # noqa: BLE001
+            # 并发下超时/连接被重置都很常见，必须在这里吃掉：
+            # 抛出去会直接终结 worker 线程，剩下的课件就没人刷了
+            self.last_error = f"{type(exc).__name__}: {str(exc)[:80]}"
+            return False
         try:
             return r.json().get("code") == 200
         except Exception:  # noqa: BLE001
-            self.last_error = (r.text or "")[:120]
+            self.last_error = f"HTTP {r.status_code} {(r.text or '')[:80]}"
             return False
 
     def close(self) -> None:

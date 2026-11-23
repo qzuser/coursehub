@@ -15,7 +15,7 @@ DEFAULTS: dict[str, dict[str, str]] = {
     "common": {
         "course_list": "",
         "course_type": "all",       # all / spoc / mooc / resource
-        "jobs": "2",                # 同时刷几个课件
+        "jobs": "4",                # 同时刷几个课件
         "step": "5",                # 每次心跳申报几秒（平台口径 5）
         "time_factor": "1.0",       # 目标时长 = 课件真实时长 × 这个系数
         "doc_seconds": "600",       # 文档/PPT 类课件没有时长，按这个申报
@@ -69,7 +69,7 @@ class Settings:
     # [common]
     course_list: str = ""
     course_type: str = "all"
-    jobs: int = 2
+    jobs: int = 4
     step: float = 5.0
     time_factor: float = 1.0
     doc_seconds: float = 600.0
@@ -151,7 +151,7 @@ def load(path: str | Path) -> Settings:
     st = Settings(
         course_list=parser["common"].get("course_list", "").strip(),
         course_type=parser["common"].get("course_type", "all"),
-        jobs=int(parser["common"].get("jobs", "2") or 2),
+        jobs=int(parser["common"].get("jobs", "4") or 4),
         step=float(parser["common"].get("step", "5") or 5),
         time_factor=float(parser["common"].get("time_factor", "1.0") or 1.0),
         doc_seconds=float(parser["common"].get("doc_seconds", "600") or 600),

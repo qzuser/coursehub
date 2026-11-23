@@ -298,7 +298,7 @@ def test_console() -> None:
     C.progress_count("skip", 0.0)
     check(C.progress_done() == 4, "完成数 = ok + skip")
     C.progress_risk()
-    check("风控 1 次" in C.progress_line(), "风控次数会显示")
+    check("风控 1" in C.progress_line(), "风控次数会显示")
     C.progress_reset(0)
     check(C.progress_line() == "", "没有任务时不显示空进度")
 

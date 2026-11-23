@@ -1,14 +1,38 @@
-"""终端输出：颜色、事件行、一行总进度
+"""终端输出：一块**固定大小**的屏幕，原地重画，绝不刷屏
 
-设计取舍：
-- 事件行（刷完一个课件、报错）逐条打印，带层级缩进；
-- **总进度**合成一行原地刷新（tty），不是 tty 就每 30 秒打一行；
-- 所有输出走同一把锁，多线程不会互相撕行。
+## 为什么重写
+
+旧版把「刷完一个课件」当事件行逐条打出来，88 个课件就是 88 行，再加状态行不停重画，
+屏幕上滚成一片。这里改成：**屏幕上永远只有固定几行**，每次更新先擦掉旧的那块再画新的。
+
+```
+┌─ 固定区域（原地刷新，行数不变）──────────────
+│ 总进度 [########....] 42/88  47.7%  已用 03:12  剩 ~03:40
+│ W1 run  [#####...] 62.0% 2.3解锁专业能力…
+│ W2 run  [##......] 21.4% 3.1认识职业世界…
+│ W3 idle
+│ W4 run  [#######.] 88.0% 4.1如何找到兴趣…
+│ · 最近：4.2如何兑现兴趣.pptx 已完成
+└──────────────────────────────────────────
+```
+
+技术上是 ANSI：`ESC[{n}A` 把光标移回上次画的第一行，`ESC[J` 清掉下面所有，
+再写新内容。Windows 10+ 的 conhost 支持；万一不支持就退化成「每隔几秒打一行」
+（有节流，不会刷屏）。
+
+## 约定
+
+- `dashboard()` 期间，`info/ok/warn/err` **不落到滚动历史**，只进「最近」槽位，
+  屏幕高度不变；
+- 重要的东西（报错、最终汇总）在 `dashboard()` 退出后一次性打印；
+- 非 tty（重定向到文件）时完全不画框，改为每 `ICVE_PROGRESS_EVERY` 秒打一行摘要。
 """
 
 from __future__ import annotations
 
+import collections
 import os
+import shutil
 import sys
 import threading
 import time
@@ -16,9 +40,10 @@ from contextlib import contextmanager
 from typing import Any
 
 _LOCK = threading.Lock()
-_EVENTS: list[str] = []
+_RECENT: "collections.deque[str]" = collections.deque(maxlen=3)
 _STATUS: dict[str, dict[str, Any]] = {}
 _ACTIVE = False
+_SCREEN: "_Screen | None" = None
 
 _C = {
     "reset": "\033[0m",
@@ -29,7 +54,18 @@ _C = {
     "blue": "\033[36m",
     "bold": "\033[1m",
 }
-_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _want_color() -> bool:
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    try:
+        return bool(sys.stdout.isatty())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_COLOR = _want_color()
 
 
 def _c(text: str, color: str) -> str:
@@ -38,13 +74,105 @@ def _c(text: str, color: str) -> str:
     return f"{_C.get(color, '')}{text}{_C['reset']}"
 
 
-def _emit(text: str) -> None:
-    with _LOCK:
-        if _ACTIVE:
-            _EVENTS.append(text)
+# ---------------------------------------------------------------- ANSI 支持
+
+
+def _enable_vt() -> bool:
+    """Windows 上显式打开 VT 处理；已经是 tty 且能写 ANSI 才算成功"""
+    if os.name != "nt":
+        try:
+            return bool(sys.stdout.isatty())
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        # 64 位必须声明 restype，否则 handle 被截成 int32，GetConsoleMode 直接失败
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+
+        handle = kernel32.GetStdHandle(-11)          # STD_OUTPUT_HANDLE
+        mode = wintypes.DWORD()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+        if not (mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+            kernel32.SetConsoleMode(handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class _Screen:
+    """固定区域的原地重画
+
+    `lines` 记着上一次画了几行，下次先把光标移回那块的第一行再整块清掉。
+    行数变了也不会留残影（`ESC[J` 清到屏幕末尾）。
+    """
+
+    def __init__(self, vt: bool) -> None:
+        self.vt = vt
+        self.drawn = 0
+
+    def redraw(self, lines: list[str]) -> None:
+        if not self.vt:
             return
-    sys.stdout.write(text + "\n")
-    sys.stdout.flush()
+        buf: list[str] = []
+        if self.drawn:
+            buf.append(f"\x1b[{self.drawn}A")     # 回到上次那块的第一行
+        buf.append("\r\x1b[J")                    # 清到屏幕末尾
+        for ln in lines:
+            buf.append(ln + "\x1b[K\n")           # 每行自己清一次行尾
+        if not lines:
+            buf.append("")
+        try:
+            sys.stdout.write("".join(buf))
+            sys.stdout.flush()
+        except Exception:  # noqa: BLE001,S110
+            pass
+        self.drawn = len(lines)
+
+    def finish(self) -> None:
+        """收尾：块留在屏幕上，光标落到它下面一行"""
+        if self.vt:
+            try:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+            except Exception:  # noqa: BLE001,S110
+                pass
+        self.drawn = 0
+
+    def clear(self) -> None:
+        if self.vt and self.drawn:
+            try:
+                sys.stdout.write(f"\x1b[{self.drawn}A\r\x1b[J")
+                sys.stdout.flush()
+            except Exception:  # noqa: BLE001,S110
+                pass
+        self.drawn = 0
+
+
+# ---------------------------------------------------------------- 基础输出
+
+
+def _emit(text: str) -> None:
+    """普通输出。dashboard 期间只进「最近」槽，不滚屏。"""
+    with _LOCK:
+        active = _ACTIVE
+        if active:
+            _RECENT.append(text)
+            return
+    try:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    except Exception:  # noqa: BLE001,S110
+        pass
 
 
 def say(text: str = "") -> None:
@@ -146,9 +274,11 @@ def progress_line() -> str:
         return ""
     done = int(p["ok"]) + int(p["skip"])
     pct = done * 100.0 / total
-    bar_len = 12
+    # 学习通刷课脚本那种形状：一条粗条 + 百分比 + 计数 + 剩余
+    width = _term_width()
+    bar_len = max(12, min(28, width - 46))
     filled = max(0, min(bar_len, int(bar_len * done / total + 0.0001)))
-    bar = "#" * filled + "." * (bar_len - filled)
+    bar = "█" * filled + "░" * (bar_len - filled)
 
     elapsed = time.time() - (p["started"] or time.time())
     left = max(0, total - done)
@@ -161,123 +291,169 @@ def progress_line() -> str:
     else:
         eta = 0.0
 
-    bits = [f"总进度 [{bar}] {done}/{total} {pct:5.1f}%", f"已用 {_hms(elapsed)}"]
+    bits = [f"[{bar}] {pct:5.1f}%", f"{done}/{total}", f"已用 {_hms(elapsed)}"]
     bits.append(f"剩 ~{_hms(eta)}" if left else "全部完成")
     if p["fail"]:
         bits.append(f"失败 {p['fail']}")
-    if p["stopped"]:
-        bits.append(f"中止 {p['stopped']}")
     if p["risks"]:
-        bits.append(f"风控 {p['risks']} 次")
+        bits.append(f"风控 {p['risks']}")
     return "  ".join(bits)
 
 
 def _term_width() -> int:
-    import shutil
-
-    return shutil.get_terminal_size((120, 24)).columns
-
-
-def _render_status() -> str:
-    parts: list[str] = []
-    for worker in sorted(_STATUS):
-        slot = _STATUS[worker]
-        pct = slot.get("pct")
-        label = slot.get("label", "")
-        state = slot.get("state", "")
-        if pct is None:
-            parts.append(f"{worker}:{state or 'idle'}")
-        else:
-            value = float(pct)
-            bar_len = 8
-            filled = max(0, min(bar_len, int(bar_len * value / 100)))
-            bar = "#" * filled + "." * (bar_len - filled)
-            parts.append(f"{worker}:{state}[{bar}]{value:>5.1f}% {label}")
-    head = progress_line()
-    body = " | ".join(parts)
-    if not head:
-        return body
-    if not body:
-        return head
     try:
-        width = _term_width()
+        return shutil.get_terminal_size((110, 24)).columns
     except Exception:  # noqa: BLE001
-        width = 0
-    line = head + " | " + body
-    if width and len(line) > width - 1:
-        room = width - 1 - len(head) - 3
-        line = head + " | " + body[:room] if room > 12 else head
-    return line
+        return 110
 
 
-def _render_loop(stop: threading.Event) -> None:
-    last_len = 0
-    while not stop.is_set():
-        with _LOCK:
-            lines = list(_EVENTS)
-            _EVENTS.clear()
-            status = _render_status()
-        out: list[str] = []
-        for line in lines:
-            out.append("\r" + " " * last_len + "\r" + line)
-        if status:
-            out.append("\r" + " " * last_len + "\r" + status[: last_len + 200])
-            last_len = len(status)
-        if out:
-            sys.stdout.write("\n".join(out))
-            sys.stdout.flush()
-        time.sleep(0.35)
+def _worker_lines(width: int) -> list[str]:
     with _LOCK:
-        lines = list(_EVENTS)
-        _EVENTS.clear()
-    for line in lines:
-        sys.stdout.write("\r" + " " * (last_len + 1) + "\r" + line + "\n")
-    if last_len:
-        sys.stdout.write("\r" + " " * (last_len + 1) + "\r")
-    sys.stdout.flush()
+        items = [(k, dict(v)) for k, v in sorted(_STATUS.items())]
+    lines: list[str] = []
+    for worker, slot in items:
+        pct = slot.get("pct")
+        label = str(slot.get("label", ""))[: max(8, width - 34)]
+        state = str(slot.get("state", ""))
+        if pct is None:
+            lines.append(f"  {_c(worker, 'dim')} {_c(state or 'idle', 'dim')} {label}")
+            continue
+        value = float(pct)
+        bar_len = 10
+        filled = max(0, min(bar_len, int(bar_len * value / 100)))
+        bar = "█" * filled + "·" * (bar_len - filled)
+        lines.append(
+            f"  {_c(worker, 'blue')} {state}[{bar}]{value:>5.1f}% {label}"
+        )
+    return lines
+
+
+def _screen_lines() -> list[str]:
+    width = _term_width()
+    lines: list[str] = []
+    head = progress_line()
+    if head:
+        lines.append(_c(head, "bold"))
+    lines.extend(_worker_lines(width))
+    with _LOCK:
+        recent = list(_RECENT)
+    if recent:
+        lines.append(_c("  " + recent[-1].strip()[: width - 4], "dim"))
+    return lines
+
+
+def _render_loop(stop: threading.Event, screen: _Screen, interval: float) -> None:
+    while not stop.is_set():
+        screen.redraw(_screen_lines())
+        stop.wait(interval)
+    # 留最后一块（用户要看到 100%），光标落到块下方，后面的汇总接着打
+    screen.redraw(_screen_lines())
+    screen.finish()
+
+
+def _progress_key() -> tuple:
+    """去重键：只看「实质性进展」，不看计时
+
+    进度行里的「已用 00:03」每秒都在变，如果拿它当去重键，等于每 3 秒必打一行——
+    跑两小时就是两千多行，还是刷屏。所以只认 完成数/总数/失败/风控。
+    """
+    with _LOCK:
+        return (
+            int(_PROGRESS["ok"]),
+            int(_PROGRESS["skip"]),
+            int(_PROGRESS["fail"]),
+            int(_PROGRESS["stopped"]),
+            int(_PROGRESS["risks"]),
+            int(_PROGRESS["total"]),
+        )
 
 
 def _ticker_loop(stop: threading.Event, interval: float) -> None:
+    """非 tty：只在**有实质进展**时打一行
+
+    重定向到文件 / 被别的程序调用时用。8 个课件就打 8 行左右，不会堆成山。
+    """
+    last = None
     while not stop.wait(interval):
+        key = _progress_key()
+        if key == last:
+            continue
+        last = key
         line = progress_line()
-        if line:
-            _emit(line)
+        if not line:
+            continue
+        try:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+        except Exception:  # noqa: BLE001,S110
+            pass
 
 
 @contextmanager
-def dashboard(enabled: bool = True):
-    """开总览：tty 原地刷新，非 tty 定时打一行"""
-    global _ACTIVE
-    use_dash = enabled and (sys.stdout.isatty() or os.environ.get("ICVE_DASH") == "1")
+def dashboard(enabled: bool = True, refresh: float = 0.25):
+    """进入「固定区域」模式：屏幕上只有一块，原地更新
+
+    - tty + 支持 ANSI → 每 `refresh` 秒擦掉重画一块，高度固定
+    - 非 tty（重定向）→ 每 ICVE_PROGRESS_EVERY 秒打一行摘要
+    - 都不做 → 什么都不画，只保留最终汇总
+    """
+    global _ACTIVE, _SCREEN
     stop = threading.Event()
     renderer: threading.Thread | None = None
     ticker: threading.Thread | None = None
+    screen: _Screen | None = None
 
-    if use_dash:
+    try:
+        is_tty = bool(sys.stdout.isatty())
+    except Exception:  # noqa: BLE001
+        is_tty = False
+    vt = is_tty and _enable_vt() and enabled
+
+    if vt:
         _ACTIVE = True
-        renderer = threading.Thread(target=_render_loop, args=(stop,), name="dash", daemon=True)
+        screen = _Screen(True)
+        _SCREEN = screen
+        renderer = threading.Thread(
+            target=_render_loop, args=(stop, screen, max(0.1, float(refresh))),
+            name="screen", daemon=True,
+        )
         renderer.start()
     elif enabled:
+        # 非 tty，或 tty 但开不了 ANSI：低频打一行摘要（节流，不会刷屏）
+        _ACTIVE = True
         try:
-            every = float(os.environ.get("ICVE_PROGRESS_EVERY", "30") or 30)
+            every = float(os.environ.get("ICVE_PROGRESS_EVERY", "3") or 3)
         except ValueError:
-            every = 30.0
+            every = 3.0
         ticker = threading.Thread(
-            target=_ticker_loop, args=(stop, max(5.0, every)), name="progress", daemon=True
+            target=_ticker_loop, args=(stop, max(5.0, every)), name="ticker", daemon=True,
         )
         ticker.start()
+
     try:
         yield
     finally:
         stop.set()
         if renderer is not None:
-            renderer.join(timeout=2)
+            renderer.join(timeout=3)
         if ticker is not None:
-            ticker.join(timeout=2)
-            line = progress_line()
-            if line:
-                say(line)
+            ticker.join(timeout=3)
         _ACTIVE = False
+        _SCREEN = None
         with _LOCK:
+            pending = list(_RECENT)
+            _RECENT.clear()
             _STATUS.clear()
-            _EVENTS.clear()
+        # 被压住的「最近事件」在这里一次性补出来，避免丢信息
+        if pending and renderer is None:
+            for text in pending[-6:]:
+                _emit(text)
+
+
+# ---------------------------------------------------------------- 一次性摘要
+
+
+def flash(text: str) -> None:
+    """在固定区域里临时显示一行（不占历史），用于"刚完成一个"这种即时反馈"""
+    with _LOCK:
+        _RECENT.append(text)
