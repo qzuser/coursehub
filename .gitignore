@@ -1,0 +1,8 @@
+﻿state/
+logs/
+__pycache__/
+*.pyc
+.zhs/
+dist/
+build/
+*.spec

@@ -1,0 +1,76 @@
+﻿# MOOC 中枢
+
+智慧树（知到 / Hike / AI 智课）+ 智慧职教（icve）的图形化刷课工具。
+
+把原来两个终端项目合并成一个，界面用 tkinter 重写——双击就开，不再是黑框滚屏。
+
+## 状态
+
+**v0.1.0 — 界面骨架完成，后端待接**
+
+| 部分 | 状态 |
+|---|---|
+| 深色主题 + 四页导航（总览 / 课程 / 设置 / 日志） | ✅ 完成 |
+| 两个平台的后端代码合并进 `app/backend/platforms/` | ✅ 完成（26 个 py） |
+| 配置统一到一份 `config.ini` | ✅ 完成（读写验证过） |
+| 界面自检 `tools/check_ui.py` | ✅ 39 项全过 |
+| 课程列表接真实后端 | ⏳ 下一步 |
+| 扫码登录、开刷、实时进度 | ⏳ 下一步 |
+| PyInstaller 打包成单文件 exe | ⏳ 下一步 |
+
+## 跑起来
+
+```bat
+mooc-hub.bat
+```
+
+或者：
+
+```bat
+..\.venv-zhs\Scripts\python.exe -m app
+```
+
+需要和 `D:\Docker\git clone\.venv-zhs` 这个 venv 配合（里面装了 zhs、httpx、pycryptodome）。
+
+## 自检
+
+```bat
+..\.venv-zhs\Scripts\python.exe tools\check_ui.py
+```
+
+会创建窗口（隐藏）然后逐项检查：主题、四页建成、页面切换、日志总线、配置读写、课程页勾选、设置页回填。
+
+## 结构
+
+```
+mooc-hub/
+  app/
+    __main__.py          入口
+    main.py
+    backend/
+      config.py          统一配置（读写 config.ini + state/secrets.ini）
+      platforms/
+        zhs/             智慧树（从 zhs-multi 整包搬来，16 个 py）
+        icve/            智慧职教（从 icve-multi 整包搬来，10 个 py）
+    ui/
+      theme.py           配色 + ttk 样式
+      widgets.py         侧边栏 / 卡片 / 日志面板 / 进度行
+      main_window.py     主窗口 + 页面容器
+      pages/
+        overview.py      总览：账号状态、平台进度、当前任务
+        courses.py       课程：合并列表、勾选、开刷
+        settings.py      设置：倍速 / 线程 / 题库 / 账号
+        logs.py          日志：后端输出实时汇总
+  tools/
+    check_ui.py          界面自检
+  config.ini
+  state/                 登录态、secrets.ini（不进 git）
+  logs/
+```
+
+## 为什么选 tkinter
+
+这台机器上 pywebview / PyQt5 / PySide6 都没装，只有 tkinter 8.6（标准库）。
+
+好处是打包成 exe 不用带 Qt 那一坨（PyQt5 单打包 80 MB+），坏处是没法做网页那种动效。
+用 ttk 的 clam 主题 + 自定义配色可以做得像样，改主题只动 `theme.py` 一个文件。
