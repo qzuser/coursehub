@@ -1,7 +1,15 @@
-"""设置页：倍速 / 线程 / 题库 / 两个平台的账号"""
+"""设置页：倍速 / 线程 / 题库 / 两个平台的账号
+
+账号部分两条路：
+- 智慧树：扫码（二维码直接画在这一页里，不用另开浏览器）
+- 智慧职教：粘贴 token（平台那边只认 localStorage 里的票，没有扫码接口）
+"""
 
 from __future__ import annotations
 
+import base64
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 
@@ -20,8 +28,7 @@ class Field:
         tk.Label(row, text=label, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
                  width=14, anchor="w").pack(side="left")
         self.var = tk.StringVar()
-        self.entry = ttk.Entry(row, textvariable=self.var, width=width,
-                               show=show)
+        self.entry = ttk.Entry(row, textvariable=self.var, width=width, show=show)
         self.entry.pack(side="left")
         if hint:
             tk.Label(row, text=hint, bg=T.CARD, fg=T.TEXT_DIM,
@@ -30,8 +37,193 @@ class Field:
     def get(self) -> str:
         return self.var.get().strip()
 
-    def set(self, value: str) -> None:
+    def set(self, value: object) -> None:
         self.var.set(str(value))
+
+
+class AccountRow(tk.Frame):
+    """一个平台的账号行：名字 + 状态 + 操作按钮 + 可展开的登录区"""
+
+    def __init__(self, master: tk.Misc, page: "SettingsPage", platform: str,
+                 label: str) -> None:
+        super().__init__(master, bg=T.CARD)
+        self.page = page
+        self.platform = platform
+
+        head = tk.Frame(self, bg=T.CARD)
+        head.pack(fill="x", pady=4)
+        tk.Label(head, text=label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+                 width=14, anchor="w").pack(side="left")
+        self.state = tk.Label(head, text="未登录", bg=T.CARD, fg=T.TEXT_DIM,
+                              font=T.FONT_SMALL, width=14, anchor="w")
+        self.state.pack(side="left")
+        self.btn = ttk.Button(head, text="刷新状态", style="Ghost.TButton",
+                              command=self.check)
+        self.btn.pack(side="left")
+
+        # 登录区（默认收起）
+        self.panel = tk.Frame(self, bg=T.CARD)
+        self.qr_label = tk.Label(self.panel, bg=T.CARD)
+        self.hint = tk.Label(self.panel, text="", bg=T.CARD, fg=T.TEXT_DIM,
+                             font=T.FONT_SMALL, anchor="w", justify="left")
+        self._photo: tk.PhotoImage | None = None
+
+    # ---- 状态 ----
+
+    def check(self) -> None:
+        """后台查登录态"""
+        self.state.configure(text="检查中…", fg=T.TEXT_DIM)
+
+        def work() -> None:
+            try:
+                from ...backend import service as SVC
+
+                svc = SVC.make(self.platform)
+                logged = svc.logged_in()
+                self.page.ui(self._apply, logged, "" if logged else "未登录")
+            except Exception as exc:  # noqa: BLE001
+                self.page.ui(self._apply, False, f"检查失败：{type(exc).__name__}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply(self, logged: bool, text: str) -> None:
+        if logged:
+            self.state.configure(text="已登录", fg=T.OK)
+            self.btn.configure(text="重新登录", command=self.open_login)
+        else:
+            self.state.configure(text=text or "未登录", fg=T.WARN)
+            self.btn.configure(text="登录", command=self.open_login)
+
+    # ---- 登录入口 ----
+
+    def open_login(self) -> None:
+        self.panel.pack(fill="x", pady=(6, 0))
+        if self.platform == "zhs":
+            self._login_zhs()
+        else:
+            self._login_icve()
+
+    # ---- 智慧树：扫码 ----
+
+    def _login_zhs(self) -> None:
+        for w in self.panel.winfo_children():
+            w.pack_forget()
+        self.qr_label.pack(anchor="w", pady=(4, 6))
+        self.hint.configure(text="正在生成二维码…")
+        self.hint.pack(anchor="w")
+        self.state.configure(text="等待扫码", fg=T.ACCENT)
+
+        def on_qr(img_bytes: bytes) -> None:
+            self.page.ui(self._show_qr, img_bytes)
+
+        def on_scanned() -> None:
+            self.page.ui(self.hint.configure,
+                         text="已扫码，请在手机上点「确认登录」…")
+
+        def work() -> None:
+            try:
+                from ...backend.config import load_settings
+                from ...backend.platforms.zhs.login import login_qr
+
+                login_qr(load_settings(), terminal_qr=False)
+                self.page.ui(self._login_done, True, "扫码登录成功")
+            except Exception as exc:  # noqa: BLE001
+                self.page.ui(self._login_done, False,
+                             f"{type(exc).__name__}: {str(exc)[:120]}")
+
+        # 真正的登录在后台跑；on_qr / on_scanned 通过队列回到主线程
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_qr(self, img_bytes: bytes) -> None:
+        try:
+            data = base64.b64encode(img_bytes).decode()
+            img = tk.PhotoImage(data=data)
+            # 太大的话缩一半（subsample 只支持整数倍）
+            if img.width() > 300:
+                img = img.subsample(2, 2)
+            self._photo = img
+            self.qr_label.configure(image=img)
+            self.hint.configure(text="用「智慧树 APP → 扫一扫」扫这个码\n"
+                                     "约 3 分钟过期，程序会自动换新码")
+        except Exception as exc:  # noqa: BLE001
+            self.hint.configure(text=f"二维码显示失败：{type(exc).__name__}")
+
+    # ---- 智慧职教：粘贴 token ----
+
+    def _login_icve(self) -> None:
+        for w in self.panel.winfo_children():
+            w.pack_forget()
+        tk.Label(self.panel,
+                 text="浏览器登录 icve.com.cn → F12 → Application → Local Storage\n"
+                      "复制 token（UUID）或 access_token（JWT），粘到下面",
+                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 anchor="w", justify="left").pack(anchor="w", pady=(4, 6))
+        self.token_var = tk.StringVar()
+        ent = ttk.Entry(self.panel, textvariable=self.token_var, width=64)
+        ent.pack(anchor="w", pady=(0, 8))
+        ent.focus_set()
+        row = tk.Frame(self.panel, bg=T.CARD)
+        row.pack(anchor="w")
+        ttk.Button(row, text="验证并保存", style="Accent.TButton",
+                   command=self._save_icve).pack(side="left")
+        self.icve_hint = tk.Label(row, text="", bg=T.CARD, fg=T.TEXT_DIM,
+                                  font=T.FONT_SMALL)
+        self.icve_hint.pack(side="left", padx=(10, 0))
+
+    def _save_icve(self) -> None:
+        token = self.token_var.get().strip()
+        if not token:
+            self.icve_hint.configure(text="先粘个 token 进来", fg=T.WARN)
+            return
+        self.icve_hint.configure(text="验证中…", fg=T.TEXT_DIM)
+
+        def work() -> None:
+            try:
+                from ...backend.config import CONFIG_PATH
+                from ...backend.platforms.icve import config as icve_config
+                from ...backend.platforms.icve.client import Client
+
+                st = icve_config.load(CONFIG_PATH)
+                st.token = token
+                st.sso_token = token
+                cli = Client(st)
+                okc = cli.login()
+                self.page.ui(self._icve_done, okc, cli)
+            except Exception as exc:  # noqa: BLE001
+                self.page.ui(self.icve_hint.configure,
+                             text=f"失败：{type(exc).__name__}: {str(exc)[:80]}",
+                             fg=T.ERR)
+                self.page.ui(self._apply, False, "未登录")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _icve_done(self, okc: bool, cli) -> None:
+        if not okc:
+            msg = getattr(cli, "last_error", "") or "验证没通过"
+            self.icve_hint.configure(text=msg[:100], fg=T.ERR)
+            self._apply(False, "未登录")
+            return
+        # 验证通过 → 落盘（icve 的 Settings 没有 save()，走它自带的 save_auth）
+        try:
+            from ...backend.config import CONFIG_PATH
+            from ...backend.platforms.icve.config import save_auth
+
+            save_auth(CONFIG_PATH, getattr(cli, "token", ""),
+                      getattr(cli, "sso_token", ""))
+            self.icve_hint.configure(text="已保存", fg=T.OK)
+        except Exception as exc:  # noqa: BLE001
+            self.icve_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.WARN)
+        self._apply(True, "已登录")
+
+    # ---- 收尾 ----
+
+    def _login_done(self, okc: bool, msg: str) -> None:
+        self.hint.configure(text=msg, fg=T.OK if okc else T.ERR)
+        self._apply(okc, "已登录" if okc else "登录失败")
+        if okc:
+            for w in self.panel.winfo_children():
+                w.pack_forget()
+            self.panel.pack_forget()
 
 
 class SettingsPage(Page):
@@ -39,6 +231,8 @@ class SettingsPage(Page):
 
     def __init__(self, master: tk.Misc, app) -> None:
         super().__init__(master, app)
+        self._q: queue.Queue = queue.Queue()
+        self._drain()
 
         wrap = tk.Frame(self, bg=T.BG)
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
@@ -60,9 +254,11 @@ class SettingsPage(Page):
         tk.Label(c2.body, text="题库（刷题用）", bg=T.CARD, fg=T.TEXT,
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
-        self.f_qb_token = Field(c2.body, "题库 token", "enncy.cn 个人中心 → 更多配置", 42, show="•")
+        self.f_qb_token = Field(c2.body, "题库 token", "enncy.cn 个人中心 → 更多配置",
+                                42, show="•")
         self.f_qb_url = Field(c2.body, "题库地址", "", 42)
-        self.f_require_all = Field(c2.body, "全覆盖才交", "true = 有任何一题没答案就整份不提交")
+        self.f_require_all = Field(c2.body, "全覆盖才交",
+                                   "true = 有任何一题没答案就整份不提交")
 
         # ---- 账号 ----
         c3 = Card(wrap)
@@ -70,16 +266,10 @@ class SettingsPage(Page):
         tk.Label(c3.body, text="账号", bg=T.CARD, fg=T.TEXT,
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
-        for plat, name in (("zhs", "智慧树"), ("icve", "智慧职教")):
-            row = tk.Frame(c3.body, bg=T.CARD)
-            row.pack(fill="x", pady=5)
-            tk.Label(row, text=name, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
-                     width=14, anchor="w").pack(side="left")
-            state = tk.Label(row, text="未登录", bg=T.CARD, fg=T.TEXT_DIM,
-                             font=T.FONT_SMALL, width=12, anchor="w")
-            state.pack(side="left")
-            ttk.Button(row, text="扫码登录", style="Ghost.TButton",
-                       command=lambda p=plat: self.login(p)).pack(side="left", padx=(6, 0))
+        self.acc_zhs = AccountRow(c3.body, self, "zhs", "智慧树")
+        self.acc_zhs.pack(fill="x")
+        self.acc_icve = AccountRow(c3.body, self, "icve", "智慧职教")
+        self.acc_icve.pack(fill="x", pady=(10, 0))
 
         # ---- 保存 ----
         bar = tk.Frame(wrap, bg=T.BG)
@@ -90,6 +280,27 @@ class SettingsPage(Page):
                    command=self.reload).pack(side="left", padx=(10, 0))
 
         self.reload()
+
+    # ------------------------------------------------------------ 线程桥
+
+    def ui(self, fn, *args) -> None:
+        """后台线程 → 主线程"""
+        self._q.put((fn, args))
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                fn, args = self._q.get_nowait()
+                try:
+                    fn(*args)
+                except Exception as exc:  # noqa: BLE001
+                    self.app.log("err", f"设置页更新失败：{type(exc).__name__}: {exc}")
+        except queue.Empty:
+            pass
+        try:
+            self.after(80, self._drain)
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------ 读写
 
@@ -105,13 +316,15 @@ class SettingsPage(Page):
             self.f_qb_token.set(st.qb_token or "")
             self.f_qb_url.set(st.qb_url)
             self.f_require_all.set("true" if st.homework_require_all else "false")
+            self.acc_zhs.check()
+            self.acc_icve.check()
             self.app.set_status("设置已读取")
         except Exception as exc:  # noqa: BLE001
             self.app.log("err", f"读设置失败：{type(exc).__name__}: {exc}")
 
     def save(self) -> None:
         try:
-            from ...backend.config import load_settings
+            from ...backend.config import load_settings, save_secret, save_settings
 
             st = load_settings()
             st.speed = float(self.f_speed.get() or 1.5)
@@ -119,22 +332,17 @@ class SettingsPage(Page):
             st.threshold = float(self.f_threshold.get() or 0.91)
             st.rest_every = int(self.f_rest.get() or 0)
             st.qb_url = self.f_qb_url.get() or "https://tk.enncy.cn/query"
-            st.homework_require_all = self.f_require_all.get().lower() in ("1", "true", "yes", "on")
+            st.homework_require_all = self.f_require_all.get().lower() in (
+                "1", "true", "yes", "on")
             st.normalize()
-            st.save()
+            save_settings(st)
             token = self.f_qb_token.get()
             if token:
-                from ...backend.config import save_secret
-
                 save_secret(st.config_path, "question_bank", "token", token)
             self.app.log("ok", f"设置已保存（倍速 {st.speed}，线程 {st.jobs}）")
             self.app.set_status("设置已保存")
         except Exception as exc:  # noqa: BLE001
             self.app.log("err", f"保存失败：{type(exc).__name__}: {exc}")
-
-    def login(self, platform: str) -> None:
-        self.app.log("info", f"{platform} 扫码登录：下一轮接入")
-        self.app.set_status(f"{platform} 登录流程待接入")
 
     def on_show(self) -> None:
         self.app.set_hint("改完记得点保存")

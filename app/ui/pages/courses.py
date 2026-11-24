@@ -210,10 +210,11 @@ class CoursesPage(Page):
             self.app.set_status("先勾选要刷的课程")
             return
         self._stop.clear()
+        self._busy = True                 # 有活干，_pump / 自检据此等待
         self.btn_stop.configure(state="normal")
         self.btn_run.configure(state="disabled")
         names = "、".join(r.name[:16] for r in picks[:5])
-        self.app.log("info", f"开始刷 {len(picks)} 门：{names}")
+        self._log_async("info", f"开始刷 {len(picks)} 门：{names}")
         self.app.set_status("正在刷课…")
         threading.Thread(target=self._run_worker, args=(picks,), daemon=True).start()
 
@@ -227,37 +228,32 @@ class CoursesPage(Page):
             if self._stop.is_set():
                 break
             svc = SVC.make(plat, self._log_async)
-            self.app.log("info", f"[{idx}/{len(by_plat)}] {PLAT_LABEL.get(plat, plat)}：{len(rows)} 门")
+            self._log_async("info", f"[{idx}/{len(by_plat)}] "
+                                f"{PLAT_LABEL.get(plat, plat)}：{len(rows)} 门")
 
             def on_progress(name: str, pct: float, note: str = "") -> None:
                 self._ui(self.row_task.update, pct, name, note)
 
             try:
                 svc.brush(rows, on_progress, self._stop)
-            except NotImplementedError:
-                self._ui(self._brush_todo, plat)
             except Exception as exc:  # noqa: BLE001
-                self.app.log("err", f"{PLAT_LABEL.get(plat, plat)} 刷课失败："
-                                    f"{type(exc).__name__}: {exc}")
+                self._log_async("err", f"{PLAT_LABEL.get(plat, plat)} 刷课失败："
+                                     f"{type(exc).__name__}: {exc}")
         self._ui(self._done_brush, total)
 
-    def _brush_todo(self, plat: str) -> None:
-        msg = f"{PLAT_LABEL.get(plat, plat)} 的开刷还没接到界面（后端已有 runner）"
-        self.app.log("warn", msg)
-        self.row_task.update(0, "这一版还没接开刷")
-
     def _done_brush(self, total: int) -> None:
+        self._busy = False
         self.btn_run.configure(state="normal")
         self.btn_stop.configure(state="disabled")
         if self._stop.is_set():
             self.app.set_status("已停止")
             self.app.log("warn", "用户停止")
         else:
-            self.app.set_status(f"处理完 {total} 门（开刷功能下一版接通）")
+            self.app.set_status(f"处理完 {total} 门，看「日志」页的逐条结果")
 
     def stop(self) -> None:
         self._stop.set()
-        self.app.log("warn", "已请求停止，等当前任务收尾")
+        self._log_async("warn", "已请求停止，等当前任务收尾")
         self.btn_stop.configure(state="disabled")
 
     def on_show(self) -> None:

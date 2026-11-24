@@ -171,7 +171,77 @@ def main() -> int:
         SVC.make = real_make
 
     # ---------- 8. 设置页 ----------
-        print("\n8) 设置页")
+        # ---------- 9. 设置页账号行 ----------
+    print("\n9) 设置页 · 账号")
+    sp = app._pages["settings"]
+    check(hasattr(sp, "acc_zhs") and hasattr(sp, "acc_icve"), "两个账号行都建了")
+    check(sp.acc_zhs.platform == "zhs" and sp.acc_icve.platform == "icve",
+          "平台标识对")
+
+    # 智慧树：只验证扫码区的构件在，不真去连服务器（会留后台轮询线程）
+    check(sp.acc_zhs.qr_label is not None, "智慧树有二维码占位控件")
+    check(sp.acc_zhs.hint is not None, "智慧树有提示标签")
+    check(hasattr(sp.acc_zhs, "_login_zhs"), "智慧树有扫码入口方法")
+
+    # 智慧职教：点开后出现 token 输入框
+    sp.acc_icve.open_login()
+    has_entry = any(isinstance(w, object) and hasattr(w, "get")
+                    for w in sp.acc_icve.panel.winfo_children()
+                    if w.winfo_class() in ("TEntry",))
+    check(has_entry, "token 输入框出现")
+
+    # ---------- 10. 开刷通路 ----------
+    print("\n10) 开刷通路")
+    from app.backend import service as SVC2
+
+    check(SVC2.ZhsService.brush is not SVC2.PlatformService.brush,
+          "ZhsService.brush 已覆盖基类")
+    check(SVC2.IcveService.brush is not SVC2.PlatformService.brush,
+          "IcveService.brush 已覆盖基类")
+    check(hasattr(SVC2.ZhsService, "hook_console"), "有输出导流钩子")
+
+    # hook 幂等（装两次不叠加）
+    zs = SVC2.ZhsService(lambda lv, m: None)
+    zs.hook_console()
+    from app.backend.platforms.zhs import console as zc
+
+    first = zc.info
+    zs.hook_console()
+    check(zc.info is first, "hook_console 幂等")
+
+    # 用 FakeSvc 跑一遍 start()，验证进度回调与收尾
+    class RunSvc(SVC2.PlatformService):
+        key = "zhs"
+        label = "假"
+
+        def logged_in(self) -> bool:
+            return True
+
+        def courses(self, deep: bool = False) -> list:
+            return [SVC2.CourseRow("zhs", "9", "[知到] 假课", 3, 0, "待刷 3")]
+
+        def brush(self, rows, on_progress, stop) -> None:
+            for i in range(1, 4):
+                on_progress(f"视频{i}", i / 3 * 100, "ok")
+            on_progress("完成", 100.0, "3/3")
+
+    real2 = SVC2.make
+    SVC2.make = lambda plat, log=None: RunSvc(log)
+    try:
+        cp.refresh()
+        _pump(app, 10.0)
+        cp._check_all(True)
+        cp.start()
+        _pump(app, 10.0)
+        check(float(cp.row_task.bar["value"]) >= 99.0,
+              f"进度条走到 100（{cp.row_task.bar['value']}）")
+        logtext = app._pages["logs"].view.text.get("1.0", "end")
+        check("开始刷" in logtext, "开刷有日志")
+        check(str(cp.btn_run.cget("state")) != "disabled", "结束后按钮恢复可用")
+    finally:
+        SVC2.make = real2
+
+    print("\n11) 设置页值")
     sp = app._pages["settings"]
     sp.reload()
     check(sp.f_speed.get() != "", f"倍速框有值（{sp.f_speed.get()}）")

@@ -91,6 +91,69 @@ class ZhsService(PlatformService):
             raise NotLoggedIn("智慧树还没登录（设置页扫码，或命令行 login）")
         return st, new_session(st, cookies)
 
+    # ---------------------------------------------------------- 输出导流
+
+    def hook_console(self) -> None:
+        """把后端的终端输出接到 self.log 上
+
+        注意：runner.py 里是 `from .console import info, ok, ...` —— 函数对象已经
+        绑进 runner 的命名空间了，只改 console 模块的属性对 runner 无效，
+        所以两个模块都得改。
+        """
+        from .platforms.zhs import console as zc
+        from .platforms.zhs import runner as zr
+
+        if getattr(zc, "_mooc_ui_hooked", False):
+            return
+
+        def make(level: str, original):
+            def f(text: str = "", *a, **k):   # noqa: ANN001
+                msg = str(text)
+                if msg.strip():
+                    self.log(level, msg)
+                try:
+                    return original(text, *a, **k)
+                except Exception:  # noqa: BLE001
+                    return None
+
+            return f
+
+        for mod in (zc, zr):
+            for name, level in (("info", "info"), ("ok", "ok"),
+                                ("warn", "warn"), ("err", "err"), ("say", "dim")):
+                if hasattr(mod, name):
+                    setattr(mod, name, make(level, getattr(mod, name)))
+        setattr(zc, "_mooc_ui_hooked", True)
+
+    def brush(self, rows: list[CourseRow],
+              on_progress: Callable[[str, float, str], None],
+              stop: threading.Event) -> None:
+        from .platforms.zhs.runner import run_courses
+        from .platforms.zhs.session_factory import load_cookies
+
+        st = self._settings()
+        st.dashboard = False        # UI 版不要终端那块 ANSI 进度屏
+        cookies = load_cookies(st.cookies_path)
+        if not cookies:
+            raise NotLoggedIn("智慧树还没登录")
+
+        self.hook_console()
+
+        selected = [r.raw for r in rows if r.raw is not None]
+        total_hint = sum(max(r.total, 1) for r in rows) or 1
+        seen = {"n": 0}
+
+        def on_task(outcome: Any) -> None:
+            seen["n"] += 1
+            task = getattr(outcome, "task", None)
+            name = getattr(task, "name", "") or "?"
+            detail = f"{getattr(outcome, 'status', '')} {getattr(outcome, 'detail', '')}".strip()
+            pct = min(100.0, seen["n"] / total_hint * 100.0)
+            on_progress(name[:28], pct, detail[:60])
+
+        run_courses(st, cookies, selected, jobs=st.jobs, on_task=on_task)
+        on_progress("完成", 100.0, f"共处理 {seen['n']} 个任务")
+
     def courses(self, deep: bool = False) -> list[CourseRow]:
         from .platforms.zhs.courses import collect_video_tasks, list_courses
 
@@ -173,6 +236,62 @@ class IcveService(PlatformService):
         if not c.login():
             raise NotLoggedIn("智慧职教的 token 已失效，需要重新登录")
         return st, c
+
+    def hook_console(self) -> None:
+        """icve 的 runner 也是 from .console import ...，两个模块都要改"""
+        from .platforms.icve import console as ic
+        from .platforms.icve import runner as ir
+
+        if getattr(ic, "_mooc_ui_hooked", False):
+            return
+
+        def make(level: str, original):
+            def f(text: str = "", *a, **k):   # noqa: ANN001
+                msg = str(text)
+                if msg.strip():
+                    self.log(level, msg)
+                try:
+                    return original(text, *a, **k)
+                except Exception:  # noqa: BLE001
+                    return None
+
+            return f
+
+        for mod in (ic, ir):
+            for name, level in (("info", "info"), ("ok", "ok"),
+                                ("warn", "warn"), ("err", "err"), ("say", "dim")):
+                if hasattr(mod, name):
+                    setattr(mod, name, make(level, getattr(mod, name)))
+        setattr(ic, "_mooc_ui_hooked", True)
+
+    def brush(self, rows: list[CourseRow],
+              on_progress: Callable[[str, float, str], None],
+              stop: threading.Event) -> None:
+        from .platforms.icve.runner import collect, print_summary, run_cells
+
+        st, c = self._client()
+        self.hook_console()
+        try:
+            courses = [r.raw for r in rows if r.raw is not None]
+            on_progress("展开课件", 0.0, f"{len(courses)} 门课")
+            cells = collect(st, c, courses)
+            if not cells:
+                on_progress("没有可刷课件", 0.0, "")
+                return
+            on_progress("开始刷", 0.0, f"{len(cells)} 个课件")
+            summary = run_cells(st, c.token, c.sso_token, cells, jobs=st.jobs)
+            try:
+                print_summary(summary)
+            except Exception:  # noqa: BLE001,S110
+                pass
+            done = getattr(summary, "done", 0)
+            total = getattr(summary, "total", len(cells))
+            on_progress("完成", 100.0, f"{done}/{total}")
+        finally:
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001,S110
+                pass
 
     def courses(self, deep: bool = False) -> list[CourseRow]:
         st, c = self._client()
