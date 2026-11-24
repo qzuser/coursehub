@@ -133,7 +133,7 @@ def doctor(log: LogFn) -> None:
     import sys
 
     from .config import CONFIG_PATH, LOG_DIR, ROOT, STATE_DIR
-    from .service import IcveService, NotLoggedIn, ZhsService
+    from .service import SERVICES, NotLoggedIn
 
     log("info", f"Python      : {sys.version.split()[0]}")
     log("info", f"项目根      : {ROOT}")
@@ -149,7 +149,7 @@ def doctor(log: LogFn) -> None:
         except Exception as exc:  # noqa: BLE001
             log("err", f"{mod:<10} 导入失败：{type(exc).__name__}")
 
-    for svc_cls in (ZhsService, IcveService):
+    for key, svc_cls in SERVICES.items():
         svc = svc_cls()
         try:
             logged = svc.logged_in()

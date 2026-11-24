@@ -192,9 +192,10 @@ def main() -> int:
         # ---------- 9. 设置页账号行 ----------
     print("\n9) 设置页 · 账号")
     sp = app._pages["settings"]
-    check(hasattr(sp, "acc_zhs") and hasattr(sp, "acc_icve"), "两个账号行都建了")
-    check(sp.acc_zhs.platform == "zhs" and sp.acc_icve.platform == "icve",
-          "平台标识对")
+    check(hasattr(sp, "acc_zhs") and hasattr(sp, "acc_icve")
+          and hasattr(sp, "acc_chaoxing"), "三个账号行都建了（含学习通）")
+    check(sp.acc_zhs.platform == "zhs" and sp.acc_icve.platform == "icve"
+          and sp.acc_chaoxing.platform == "chaoxing", "平台标识对")
 
     # 智慧树：只验证扫码区的构件在，不真去连服务器（会留后台轮询线程）
     check(sp.acc_zhs.qr_label is not None, "智慧树有二维码占位控件")
@@ -208,6 +209,11 @@ def main() -> int:
                     if w.winfo_class() in ("TEntry",))
     check(has_entry, "token 输入框出现")
 
+    # 学习通：账号密码输入框
+    sp.acc_chaoxing.open_login()
+    check(hasattr(sp.acc_chaoxing, "cx_user"), "学习通有手机号输入")
+    check(hasattr(sp.acc_chaoxing, "cx_pwd"), "学习通有密码输入")
+
     # ---------- 10. 开刷通路 ----------
     print("\n10) 开刷通路")
     from app.backend import service as SVC2
@@ -216,6 +222,11 @@ def main() -> int:
           "ZhsService.brush 已覆盖基类")
     check(SVC2.IcveService.brush is not SVC2.PlatformService.brush,
           "IcveService.brush 已覆盖基类")
+    check("chaoxing" in SVC2.SERVICES, "学习通也注册进 SERVICES")
+    if "chaoxing" in SVC2.SERVICES:
+        CX = SVC2.SERVICES["chaoxing"]
+        check(CX.brush is not SVC2.PlatformService.brush, "ChaoxingService.brush 已覆盖")
+        check(CX.label == "学习通", f"标签对（{CX.label}）")
     check(hasattr(SVC2.ZhsService, "hook_console"), "有输出导流钩子")
 
     # hook 幂等（装两次不叠加）

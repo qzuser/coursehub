@@ -1,12 +1,12 @@
 ﻿# MOOC 中枢
 
-智慧树（知到 / Hike / AI 智课）+ 智慧职教（icve）的图形化刷课工具。
+智慧树（知到 / Hike / AI 智课）+ 智慧职教（icve）+ 学习通（超星）三平台的图形化刷课工具。
 
 把原来两个终端项目合并成一个，界面用 tkinter 重写——双击就开，不再是黑框滚屏。
 
 ## 状态
 
-**v0.5.0 — 五页全覆盖，命令行功能都搬进界面了**
+**v0.6.0 — 三个平台合并完成（智慧树 + 智慧职教 + 学习通），全部功能图形化**
 
 | 部分 | 状态 |
 |---|---|
@@ -69,6 +69,8 @@ mooc-hub/
       platforms/
         zhs/             智慧树（从 zhs-multi 整包搬来，16 个 py）
         icve/            智慧职教（从 icve-multi 整包搬来，10 个 py）
+        chaoxing/        学习通（Samueli924/chaoxing 的 api/ + main.py + resource/）
+        chaoxing_service.py  学习通的统一接口包装
     ui/
       theme.py           配色 + ttk 样式
       widgets.py         侧边栏 / 卡片 / 日志面板 / 进度行
@@ -92,3 +94,16 @@ mooc-hub/
 
 好处是打包成 exe 不用带 Qt 那一坨（PyQt5 单打包 80 MB+），坏处是没法做网页那种动效。
 用 ttk 的 clam 主题 + 自定义配色可以做得像样，改主题只动 `theme.py` 一个文件。
+
+## 许可
+
+GPL-3.0。三个平台的后端分别来自：
+
+| 平台 | 来源 | 许可 |
+|---|---|---|
+| 智慧树 | `zhs-multi`（本项目前身） | GPL-3.0 |
+| 智慧职教 | `icve-multi`（本项目前身） | GPL-3.0 |
+| 学习通 | [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing) | GPL-3.0 |
+
+`app/backend/platforms/chaoxing/api/` 与 `main.py` 保持上游原样，只把
+`from api.x` 改成了相对导入；`resource_path()` 改成相对本文件定位。

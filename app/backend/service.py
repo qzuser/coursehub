@@ -331,6 +331,19 @@ SERVICES: dict[str, type[PlatformService]] = {
 }
 
 
+def _register_chaoxing() -> None:
+    """学习通单独放一个文件（底下的 api/ 是外部源码，别混在一起）"""
+    try:
+        from .platforms.chaoxing_service import ChaoxingService
+
+        SERVICES["chaoxing"] = ChaoxingService
+    except Exception:  # noqa: BLE001,S110
+        pass
+
+
+_register_chaoxing()
+
+
 def make(platform: str, log: LogFn | None = None) -> PlatformService:
     cls = SERVICES.get(platform)
     if cls is None:

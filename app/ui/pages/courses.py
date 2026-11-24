@@ -20,7 +20,7 @@ COLUMNS = ("pick", "platform", "name", "progress", "status")
 HEADINGS = {"pick": "选", "platform": "平台", "name": "课程",
             "progress": "进度", "status": "状态"}
 WIDTHS = {"pick": 44, "platform": 96, "name": 400, "progress": 120, "status": 180}
-PLAT_LABEL = {"zhs": "智慧树", "icve": "智慧职教"}
+PLAT_LABEL = {"zhs": "智慧树", "icve": "智慧职教", "chaoxing": "学习通"}
 
 
 class CoursesPage(Page):
@@ -110,7 +110,7 @@ class CoursesPage(Page):
         threading.Thread(target=self._load_worker, args=(deep,), daemon=True).start()
 
     def _load_worker(self, deep: bool) -> None:
-        for plat in ("zhs", "icve"):
+        for plat in ("zhs", "icve", "chaoxing"):
             try:
                 svc = SVC.make(plat, self._log_async)
                 if not svc.logged_in():

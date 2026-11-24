@@ -100,6 +100,8 @@ class AccountRow(tk.Frame):
         self.panel.pack(fill="x", pady=(6, 0))
         if self.platform == "zhs":
             self._login_zhs()
+        elif self.platform == "chaoxing":
+            self._login_chaoxing()
         else:
             self._login_icve()
 
@@ -215,6 +217,72 @@ class AccountRow(tk.Frame):
             self.icve_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.WARN)
         self._apply(True, "已登录")
 
+    # ---- 学习通：账号密码 ----
+
+    def _login_chaoxing(self) -> None:
+        for w in self.panel.winfo_children():
+            w.pack_forget()
+        tk.Label(self.panel,
+                 text="学习通用手机号 / 密码登录（密码存 state/secrets.ini，不进仓库）",
+                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 anchor="w", justify="left").pack(anchor="w", pady=(4, 6))
+
+        row1 = tk.Frame(self.panel, bg=T.CARD)
+        row1.pack(anchor="w", pady=2)
+        tk.Label(row1, text="手机号", bg=T.CARD, fg=T.TEXT_DIM,
+                 font=T.FONT_SMALL, width=7, anchor="w").pack(side="left")
+        self.cx_user = tk.StringVar()
+        ttk.Entry(row1, textvariable=self.cx_user, width=28).pack(side="left")
+
+        row2 = tk.Frame(self.panel, bg=T.CARD)
+        row2.pack(anchor="w", pady=2)
+        tk.Label(row2, text="密码", bg=T.CARD, fg=T.TEXT_DIM,
+                 font=T.FONT_SMALL, width=7, anchor="w").pack(side="left")
+        self.cx_pwd = tk.StringVar()
+        ttk.Entry(row2, textvariable=self.cx_pwd, width=28, show="•").pack(side="left")
+
+        row3 = tk.Frame(self.panel, bg=T.CARD)
+        row3.pack(anchor="w", pady=(8, 0))
+        ttk.Button(row3, text="登录", style="Accent.TButton",
+                   command=self._save_chaoxing).pack(side="left")
+        self.cx_hint = tk.Label(row3, text="", bg=T.CARD, fg=T.TEXT_DIM,
+                                font=T.FONT_SMALL)
+        self.cx_hint.pack(side="left", padx=(10, 0))
+
+    def _save_chaoxing(self) -> None:
+        user = self.cx_user.get().strip()
+        pwd = self.cx_pwd.get().strip()
+        if not (user and pwd):
+            self.cx_hint.configure(text="手机号和密码都要填", fg=T.WARN)
+            return
+        self.cx_hint.configure(text="登录中…", fg=T.TEXT_DIM)
+
+        def work() -> None:
+            try:
+                from ...backend.config import CONFIG_PATH, save_secret
+                from ...backend.platforms.chaoxing.api.base import Account, Chaoxing
+
+                cx = Chaoxing(Account(user, pwd))
+                res = cx.login()
+                if res and res.get("status"):
+                    save_secret(CONFIG_PATH, "chaoxing", "username", user)
+                    save_secret(CONFIG_PATH, "chaoxing", "password", pwd)
+                    self.page.ui(self._cx_done, True, res.get("msg", "登录成功"))
+                else:
+                    self.page.ui(self._cx_done, False,
+                                 (res or {}).get("msg", "登录失败"))
+            except Exception as exc:  # noqa: BLE001
+                self.page.ui(self._cx_done, False,
+                             f"{type(exc).__name__}: {str(exc)[:90]}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cx_done(self, okc: bool, msg: str) -> None:
+        self.cx_hint.configure(text=msg[:80], fg=T.OK if okc else T.ERR)
+        self._apply(okc, "已登录" if okc else "登录失败")
+        if okc:
+            self.panel.pack_forget()
+
     # ---- 收尾 ----
 
     def _login_done(self, okc: bool, msg: str) -> None:
@@ -270,6 +338,8 @@ class SettingsPage(Page):
         self.acc_zhs.pack(fill="x")
         self.acc_icve = AccountRow(c3.body, self, "icve", "智慧职教")
         self.acc_icve.pack(fill="x", pady=(10, 0))
+        self.acc_chaoxing = AccountRow(c3.body, self, "chaoxing", "学习通")
+        self.acc_chaoxing.pack(fill="x", pady=(10, 0))
 
         # ---- 保存 ----
         bar = tk.Frame(wrap, bg=T.BG)
@@ -326,6 +396,7 @@ class SettingsPage(Page):
             self.f_require_all.set("true" if st.homework_require_all else "false")
             self.acc_zhs.check()
             self.acc_icve.check()
+            self.acc_chaoxing.check()
             self.app.set_status("设置已读取")
         except Exception as exc:  # noqa: BLE001
             self.app.log("err", f"读设置失败：{type(exc).__name__}: {exc}")

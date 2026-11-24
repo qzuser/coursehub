@@ -11,6 +11,7 @@ echo === 打包 mooc-hub ===
   --collect-submodules httpx ^
   --hidden-import app ^
   --hidden-import tkinter ^
+  --add-data "app\backend\platforms\chaoxing\resource;resource" ^
   --hidden-import tkinter.ttk ^
   tools\pack\entry.py
 if errorlevel 1 pause

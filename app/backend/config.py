@@ -95,6 +95,11 @@ threshold = 100
 max_submit = 2
 require_all = true
 
+[chaoxing]
+; 学习通账号（密码请放 state/secrets.ini，不要写在这里）
+username =
+password =
+
 [question_bank]
 enabled = true
 token =
