@@ -55,9 +55,14 @@ class MainWindow(tk.Tk):
         self.page_title = tk.Label(self.topbar, text="", bg=T.BG, fg=T.TEXT,
                                    font=T.FONT_H2, anchor="w")
         self.page_title.pack(side="left", padx=26, pady=20)
+        from .profile_switcher import ProfileSwitcher
+
+        self.switcher = ProfileSwitcher(self.topbar, self)
+        self.switcher.pack(side="right", padx=(0, 22), pady=10)
+
         self.top_hint = tk.Label(self.topbar, text="", bg=T.BG, fg=T.TEXT_DIM,
                                  font=T.FONT_SMALL, anchor="e")
-        self.top_hint.pack(side="right", padx=26)
+        self.top_hint.pack(side="right", padx=(0, 14))
 
         tk.Frame(right, bg=T.LINE, height=1).pack(fill="x")
 
@@ -107,6 +112,28 @@ class MainWindow(tk.Tk):
         self._current = key
         self.page_title.configure(text=self._pages[key].title)
         self.sidebar.select(key)
+
+    def on_profile_changed(self) -> None:
+        """换了账号：所有页面的数据都失效了，重新读一遍"""
+        from ..backend.profiles import current
+
+        prof = current()
+        self.switcher.refresh()
+        self.log("ok", f"已切到账号「{prof.label}」（{prof.dir}）")
+        self.set_status(f"当前账号：{prof.label}")
+
+        # 设置页重新读配置
+        sp = self._pages.get("settings")
+        if sp is not None and hasattr(sp, "reload"):
+            sp.reload()
+        # 课程页清空重拉
+        cp = self._pages.get("courses")
+        if cp is not None and hasattr(cp, "refresh"):
+            cp._rows.clear()
+            cp._checked.clear()
+            cp.tree.delete(*cp.tree.get_children()) if hasattr(cp, "tree") else None
+            cp.refresh()
+        self.show("overview")
 
     def set_status(self, text: str) -> None:
         self.status.configure(text=text)

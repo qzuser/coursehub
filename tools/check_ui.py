@@ -113,9 +113,9 @@ def main() -> int:
 
     # ---------- 5. 配置读写 ----------
     print("\n5) 配置")
-    from app.backend.config import CONFIG_PATH, load_settings, save_settings
+    from app.backend.config import config_path, load_settings, save_settings
 
-    check(CONFIG_PATH.exists(), f"config.ini 存在（{CONFIG_PATH.name}）")
+    check(config_path().exists(), f"config.ini 存在（{config_path().name}）")
     st = load_settings()
     check(hasattr(st, "speed") and hasattr(st, "jobs"), "读到 speed / jobs")
     check(0.1 <= float(st.speed) <= 100.0, f"倍速在合法范围（{st.speed}）")
@@ -287,6 +287,54 @@ def main() -> int:
     check("Python" in body, "结果区打出了 Python 版本")
     check("智慧树" in body and "智慧职教" in body, "两个平台的登录态都检查了")
     check(str(tp.buttons["doctor"].cget("state")) != "disabled", "结束后按钮恢复")
+
+    # ---------- 13. 多账号档案 ----------
+    print("\n13) 多账号档案")
+    from app.backend import profiles as PF
+
+    cur0 = PF.current()
+    check(bool(cur0.slug) and cur0.dir.exists(), f"当前档案存在（{cur0.label}）")
+    check(PF.CURRENT_FILE.exists(), "current.txt 已落盘")
+
+    lg = PF.has_login(cur0.slug)
+    check(set(lg) == {"zhs", "icve", "chaoxing"}, f"登录态探测覆盖三平台（{lg}）")
+
+    # 各平台路径要真的跟着档案走
+    from app.backend.config import config_path, state_dir
+
+    check(config_path().parent == cur0.dir, "config.ini 在当前档案目录里")
+    check(state_dir() == cur0.state_dir, "state 在当前档案目录里")
+
+    # 新建一个临时档案
+    tmp_name = "__自检临时账号__"
+    prof = PF.create(tmp_name, activate=True)
+    try:
+        check(PF.current().slug == prof.slug, f"新建后自动切过去（{prof.slug}）")
+        check(config_path() == prof.config_path, "配置路径跟着变了")
+        check(state_dir() == prof.state_dir, "state 路径跟着变了")
+        check(config_path().exists(), "新档案自动生成了 config.ini")
+        check(PF.rename(prof.slug, "改名后"), "能重命名")
+        check(any(p.label == "改名后" for p in PF.list_profiles()), "改名生效")
+
+        # 切回去
+        PF.activate_profile(cur0.slug)
+        check(PF.current().slug == cur0.slug, "能切回原档案")
+        check(config_path() == cur0.config_path, "切回后配置路径也回来了")
+
+        # 删掉临时档案
+        check(PF.delete(prof.slug), "能删除非当前档案")
+        check(PF.get(prof.slug) is None, "删完就没了")
+    finally:
+        PF.activate_profile(cur0.slug)
+        if PF.get(prof.slug) is not None:
+            PF.delete(prof.slug)
+
+    check(not PF.delete(cur0.slug), "当前档案不允许删自己")
+
+    # 切换器控件
+    check(hasattr(app, "switcher"), "顶栏有档案切换器")
+    app.switcher.refresh()
+    check(app.switcher.name.cget("text") != "—", f"切换器显示了名字（{app.switcher.name.cget('text')}）")
 
     print("\n11) 设置页值")
     sp = app._pages["settings"]

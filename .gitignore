@@ -14,3 +14,6 @@ cookies*.txt
 # 上游 loguru 的日志（含 cookie 片段）
 chaoxing.log
 dist/shots/
+
+# 多账号档案（含真实凭据）
+profiles/

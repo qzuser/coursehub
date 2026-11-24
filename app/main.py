@@ -11,9 +11,9 @@ def _install_crash_log() -> None:
 
     这里把未捕获异常写进 logs/crash.log，用户至少能把这个文件发过来。
     """
-    from .backend.config import LOG_DIR
+    from .backend.config import global_log_dir
 
-    crash = LOG_DIR / "crash.log"
+    crash = global_log_dir() / "crash.log"
 
     def hook(exc_type, exc_value, exc_tb):  # noqa: ANN001
         try:
@@ -28,9 +28,16 @@ def _install_crash_log() -> None:
 
 
 def main() -> int:
+    from .backend.profiles import current, migrate_legacy
+
+    moved = migrate_legacy()      # 老的单账号数据搬进 profiles/
+    if moved:
+        print(f"[mooc-hub] 已把原来的配置和登录态迁到档案「{moved}」")
+
     from .backend.config import ensure_config
 
-    ensure_config()          # 首次启动落一份 config.ini 到 exe 旁边
+    current()                     # 保证至少有一个档案
+    ensure_config()               # 当前档案没有 config.ini 就落一份
     _install_crash_log()
 
     from .ui.main_window import MainWindow
@@ -40,9 +47,9 @@ def main() -> int:
     def tk_hook(exc_type, exc_value, exc_tb):  # noqa: ANN001
         """tkinter 回调里的异常默认只 print 到 stderr，windowed 下就吞了"""
         try:
-            from .backend.config import LOG_DIR
+            from .backend.config import global_log_dir
 
-            with (LOG_DIR / "crash.log").open("a", encoding="utf-8") as fh:
+            with (global_log_dir() / "crash.log").open("a", encoding="utf-8") as fh:
                 fh.write("--- tkinter callback ---\n")
                 traceback.print_exception(exc_type, exc_value, exc_tb, file=fh)
         except Exception:  # noqa: BLE001,S110

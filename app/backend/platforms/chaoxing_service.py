@@ -44,9 +44,9 @@ class ChaoxingService(PlatformService):
         api/config.py 里 GlobalConst.COOKIES_PATH 是相对路径 "cookies.txt"，
         相对当前工作目录 —— 打包后 cwd 不可控，所以启动时改指 state/ 下。
         """
-        from ..config import STATE_DIR
+        from ..config import state_dir
 
-        return STATE_DIR / "chaoxing_cookies.txt"
+        return state_dir() / "chaoxing_cookies.txt"
 
     def _bind_cookie_path(self) -> None:
         from .chaoxing.api.config import GlobalConst

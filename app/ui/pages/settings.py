@@ -181,11 +181,11 @@ class AccountRow(tk.Frame):
 
         def work() -> None:
             try:
-                from ...backend.config import CONFIG_PATH
+                from ...backend.config import config_path
                 from ...backend.platforms.icve import config as icve_config
                 from ...backend.platforms.icve.client import Client
 
-                st = icve_config.load(CONFIG_PATH)
+                st = icve_config.load(config_path())
                 st.token = token
                 st.sso_token = token
                 cli = Client(st)
@@ -207,10 +207,10 @@ class AccountRow(tk.Frame):
             return
         # 验证通过 → 落盘（icve 的 Settings 没有 save()，走它自带的 save_auth）
         try:
-            from ...backend.config import CONFIG_PATH
+            from ...backend.config import config_path
             from ...backend.platforms.icve.config import save_auth
 
-            save_auth(CONFIG_PATH, getattr(cli, "token", ""),
+            save_auth(config_path(), getattr(cli, "token", ""),
                       getattr(cli, "sso_token", ""))
             self.icve_hint.configure(text="已保存", fg=T.OK)
         except Exception as exc:  # noqa: BLE001
@@ -259,14 +259,14 @@ class AccountRow(tk.Frame):
 
         def work() -> None:
             try:
-                from ...backend.config import CONFIG_PATH, save_secret
+                from ...backend.config import config_path, save_secret
                 from ...backend.platforms.chaoxing.api.base import Account, Chaoxing
 
                 cx = Chaoxing(Account(user, pwd))
                 res = cx.login()
                 if res and res.get("status"):
-                    save_secret(CONFIG_PATH, "chaoxing", "username", user)
-                    save_secret(CONFIG_PATH, "chaoxing", "password", pwd)
+                    save_secret(config_path(), "chaoxing", "username", user)
+                    save_secret(config_path(), "chaoxing", "password", pwd)
                     self.page.ui(self._cx_done, True, res.get("msg", "登录成功"))
                 else:
                     self.page.ui(self._cx_done, False,

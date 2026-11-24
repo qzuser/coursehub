@@ -33,12 +33,36 @@ def _root() -> Path:
 
 
 ROOT = _root()
-CONFIG_PATH = ROOT / "config.ini"
-STATE_DIR = ROOT / "state"
-LOG_DIR = ROOT / "logs"
+# 这些不再是常量：多账号之后，配置 / 登录态 / 日志都跟着「当前档案」走。
+# 用函数而不是常量，是因为 `from .config import CONFIG_PATH` 在导入时就绑死了，
+# 切档案之后它不会变——这是最容易埋的坑。
+def config_path() -> Path:
+    from .profiles import current
 
-for _d in (STATE_DIR, LOG_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+    return current().config_path
+
+
+def state_dir() -> Path:
+    from .profiles import current
+
+    d = current().state_dir
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def log_dir() -> Path:
+    from .profiles import current
+
+    d = current().dir / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def global_log_dir() -> Path:
+    """崩溃日志落这里（不分档案，切档案崩了也能看到）"""
+    d = ROOT / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _fix_platform_paths() -> None:
@@ -48,18 +72,21 @@ def _fix_platform_paths() -> None:
     会算成 app/backend/platforms，config/state/logs 就落错地方了。
     这里统一改成指向 mooc-hub 根目录。
     """
+    def _pd() -> Path:
+        return config_path().parent       # 当前档案目录
+
     try:
         from .platforms.zhs import paths as zp
 
-        zp.project_dir = lambda: ROOT      # type: ignore[assignment]
-        zp.bundle_dir = lambda: ROOT       # type: ignore[assignment]
+        zp.project_dir = _pd                # type: ignore[assignment]
+        zp.bundle_dir = lambda: ROOT        # type: ignore[assignment]
     except Exception:  # noqa: BLE001,S110
         pass
     try:
         from .platforms.icve import paths as ip
 
-        ip.project_dir = lambda: ROOT      # type: ignore[assignment]
-        ip.bundle_dir = lambda: ROOT       # type: ignore[assignment]
+        ip.project_dir = _pd                # type: ignore[assignment]
+        ip.bundle_dir = lambda: ROOT        # type: ignore[assignment]
     except Exception:  # noqa: BLE001,S110
         pass
 
@@ -112,18 +139,24 @@ color = true
 
 
 def ensure_config() -> Path:
-    """首次启动生成一份带默认值的 config.ini（用户能直接改）"""
-    if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(DEFAULT_INI, encoding="utf-8")
-    return CONFIG_PATH
+    """当前档案还没有 config.ini 就落一份（用户能直接改）"""
+    cfg = config_path()
+    if not cfg.exists():
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(DEFAULT_INI, encoding="utf-8")
+    state_dir()          # 顺手把 state/ 建出来
+    log_dir()
+    return cfg
 
 
 def load_settings(path: str | Path | None = None) -> Any:
     """读配置；缺失的段和键会用默认值补齐"""
     from .platforms.zhs.config import load
 
-    cfg = Path(path) if path else CONFIG_PATH
-    settings = load(cfg, project_dir=ROOT)
+    cfg = Path(path) if path else config_path()
+    # project_dir 指向档案目录 —— zhs 的 state_dir 就是 project_dir/"state"，
+    # 这样换档案等于换登录态，下游代码不用改
+    settings = load(cfg, project_dir=cfg.parent)
     settings.config_path = cfg
     return settings
 
@@ -133,7 +166,7 @@ def save_settings(settings: Any) -> Path:
 
     逐行替换而不是用 configparser 整体重写——后者会把注释和分组顺序全弄丢。
     """
-    cfg = Path(getattr(settings, "config_path", CONFIG_PATH))
+    cfg = Path(getattr(settings, "config_path", None) or config_path())
     values: dict[tuple[str, str], str] = {
         ("common", "jobs"): str(settings.jobs),
         ("common", "speed"): f"{settings.speed:g}",
@@ -186,7 +219,7 @@ def read_ini(path: str | Path | None = None) -> configparser.ConfigParser:
     cp = configparser.ConfigParser(interpolation=None,
                                    inline_comment_prefixes=(";", "#"))
     cp.optionxform = str.lower  # type: ignore[assignment]
-    p = Path(path) if path else CONFIG_PATH
+    p = Path(path) if path else config_path()
     if p.exists():
         cp.read(p, encoding="utf-8")
     return cp

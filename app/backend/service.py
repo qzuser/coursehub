@@ -218,9 +218,9 @@ class IcveService(PlatformService):
     def _settings(self):
         from .platforms.icve import config as icve_config
 
-        from .config import CONFIG_PATH
+        from .config import config_path
 
-        return icve_config.load(CONFIG_PATH)
+        return icve_config.load(config_path())
 
     def logged_in(self) -> bool:
         st = self._settings()

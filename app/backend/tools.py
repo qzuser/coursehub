@@ -27,7 +27,7 @@ def _zhs_courses(sess: Any) -> list[Any]:
 
 def solve_captcha(log: LogFn, course_index: int = 0, tries: int = 6) -> bool:
     """自动点掉图形验证码。course_index=0 表示所有知到课挨个点"""
-    from .config import STATE_DIR
+    from .config import state_dir
     from .platforms.zhs.captcha import available, solve
 
     ok, why = available()
@@ -63,7 +63,7 @@ def solve_captcha(log: LogFn, course_index: int = 0, tries: int = 6) -> bool:
     for idx, rac in enumerate(targets, 1):
         log("info", f"[{idx}/{len(targets)}] 正在点验证码…")
         try:
-            okc, out = solve(tries=tries, rac_id=rac, state_dir=str(STATE_DIR))
+            okc, out = solve(tries=tries, rac_id=rac, state_dir=str(state_dir()))
         except Exception as exc:  # noqa: BLE001
             log("err", f"点验证码出错：{type(exc).__name__}: {exc}")
             all_ok = False
@@ -132,14 +132,14 @@ def doctor(log: LogFn) -> None:
     """依赖 / 配置文件 / 两个平台登录态"""
     import sys
 
-    from .config import CONFIG_PATH, LOG_DIR, ROOT, STATE_DIR
+    from .config import ROOT, config_path, global_log_dir, log_dir, state_dir
     from .service import SERVICES, NotLoggedIn
 
     log("info", f"Python      : {sys.version.split()[0]}")
     log("info", f"项目根      : {ROOT}")
-    log("info", f"配置文件    : {CONFIG_PATH}  " + ("（存在）" if CONFIG_PATH.exists() else "（缺失）"))
-    log("info", f"state       : {STATE_DIR}")
-    log("info", f"logs        : {LOG_DIR}")
+    log("info", f"配置文件    : {config_path()}  " + ("（存在）" if config_path().exists() else "（缺失）"))
+    log("info", f"state       : {state_dir()}")
+    log("info", f"logs        : {log_dir()}")
 
     for mod in ("httpx", "pydantic", "loguru", "zhs", "Crypto"):
         try:
