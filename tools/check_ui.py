@@ -44,6 +44,24 @@ def _pump(app, seconds: float) -> None:
         _t.sleep(0.05)
 
 
+def _pump_tools(app, page, seconds: float) -> None:
+    """等工具页那个后台动作跑完"""
+    import time as _t
+
+    end = _t.time() + seconds
+    while _t.time() < end:
+        try:
+            app.update()
+        except Exception:  # noqa: BLE001
+            break
+        if not page._running:
+            for _ in range(8):
+                app.update()
+                _t.sleep(0.03)
+            return
+        _t.sleep(0.05)
+
+
 def main() -> int:
     import tkinter as tk
 
@@ -66,17 +84,17 @@ def main() -> int:
     app = MainWindow()
     app.withdraw()          # 不真显示，避免弹窗打扰
 
-    check(len(PAGES) == 4, f"导航 4 项（{len(PAGES)}）")
-    check(set(app._pages) == {"overview", "courses", "settings", "logs"},
-          "四个页面都建好了")
-    for key in ("overview", "courses", "settings", "logs"):
+    check(len(PAGES) == 5, f"导航 5 项（{len(PAGES)}）")
+    check(set(app._pages) == {"overview", "courses", "tools", "settings", "logs"},
+          "五个页面都建好了")
+    for key in ("overview", "courses", "tools", "settings", "logs"):
         page = app._pages[key]
         check(page.__class__.__name__.endswith("Page"), f"{key} 页是 Page 子类")
         check(bool(page.title), f"{key} 页有标题（{page.title}）")
 
     # ---------- 3. 页面切换 ----------
     print("\n3) 页面切换")
-    for key in ("courses", "settings", "logs", "overview"):
+    for key in ("courses", "tools", "settings", "logs", "overview"):
         app.show(key)
         check(app._current == key, f"切到 {key}")
         check(app.page_title.cget("text") == app._pages[key].title,
@@ -240,6 +258,24 @@ def main() -> int:
         check(str(cp.btn_run.cget("state")) != "disabled", "结束后按钮恢复可用")
     finally:
         SVC2.make = real2
+
+    # ---------- 12. 工具页 ----------
+    print("\n12) 工具页")
+    tp = app._pages["tools"]
+    app.show("tools")
+    check(set(tp.buttons) == {"captcha", "probe", "doctor", "homework"},
+          f"四个动作按钮都在（{sorted(tp.buttons)}）")
+    check(str(tp.buttons["doctor"].cget("state")) != "disabled", "按钮初始可用")
+
+    # 跑「环境体检」——不需要登录，安全
+    tp.run_action("doctor")
+    check(tp._running, "动作开始后标记为运行中")
+    _pump_tools(app, tp, 25.0)
+    check(not tp._running, "动作跑完了")
+    body = tp.out.get("1.0", "end")
+    check("Python" in body, "结果区打出了 Python 版本")
+    check("智慧树" in body and "智慧职教" in body, "两个平台的登录态都检查了")
+    check(str(tp.buttons["doctor"].cget("state")) != "disabled", "结束后按钮恢复")
 
     print("\n11) 设置页值")
     sp = app._pages["settings"]

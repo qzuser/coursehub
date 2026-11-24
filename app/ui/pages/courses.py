@@ -127,16 +127,23 @@ class CoursesPage(Page):
         self._ui(self._done_loading)
 
     def _drain(self) -> None:
-        """主线程定时把后台线程排进来的活儿做掉"""
-        try:
-            while True:
+        """主线程定时把后台线程排进来的活儿做掉
+
+        注意：单次更新失败绝不能把整个循环带停 —— 以前这里在 except 里
+        又调 self.app.log，万一日志控件本身出事就会二次抛异常，
+        越过外层 except queue.Empty 直接炸掉 drain，之后界面再也不更新。
+        """
+        while True:
+            try:
                 fn, args = self._q.get_nowait()
-                try:
-                    fn(*args)
-                except Exception as exc:  # noqa: BLE001
-                    self.app.log("err", f"界面更新失败：{type(exc).__name__}: {exc}")
-        except queue.Empty:
-            pass
+            except queue.Empty:
+                break
+            except Exception:  # noqa: BLE001
+                break
+            try:
+                fn(*args)
+            except Exception:  # noqa: BLE001,S110
+                pass
         try:
             self.after(80, self._drain)
         except tk.TclError:

@@ -11,6 +11,7 @@ from .widgets import Sidebar
 PAGES: list[tuple[str, str, str]] = [
     ("overview", "◈", "总览"),
     ("courses", "▤", "课程"),
+    ("tools", "✦", "工具"),
     ("settings", "⚙", "设置"),
     ("logs", "▦", "日志"),
 ]
@@ -82,10 +83,12 @@ class MainWindow(tk.Tk):
         from .pages.logs import LogsPage
         from .pages.overview import OverviewPage
         from .pages.settings import SettingsPage
+        from .pages.tools import ToolsPage
 
         for key, cls in (
             ("overview", OverviewPage),
             ("courses", CoursesPage),
+            ("tools", ToolsPage),
             ("settings", SettingsPage),
             ("logs", LogsPage),
         ):
