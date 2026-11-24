@@ -15,7 +15,7 @@ from tkinter import ttk
 
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import Card
+from ..widgets import Card, RoundButton
 
 
 class Field:
@@ -57,7 +57,7 @@ class AccountRow(tk.Frame):
         self.state = tk.Label(head, text="未登录", bg=T.CARD, fg=T.TEXT_DIM,
                               font=T.FONT_SMALL, width=14, anchor="w")
         self.state.pack(side="left")
-        self.btn = ttk.Button(head, text="刷新状态", style="Ghost.TButton",
+        self.btn = RoundButton(head, text="刷新状态", kind="ghost",
                               command=self.check)
         self.btn.pack(side="left")
 
@@ -166,7 +166,7 @@ class AccountRow(tk.Frame):
         ent.focus_set()
         row = tk.Frame(self.panel, bg=T.CARD)
         row.pack(anchor="w")
-        ttk.Button(row, text="验证并保存", style="Accent.TButton",
+        RoundButton(row, text="验证并保存", kind="accent",
                    command=self._save_icve).pack(side="left")
         self.icve_hint = tk.Label(row, text="", bg=T.CARD, fg=T.TEXT_DIM,
                                   font=T.FONT_SMALL)
@@ -243,7 +243,7 @@ class AccountRow(tk.Frame):
 
         row3 = tk.Frame(self.panel, bg=T.CARD)
         row3.pack(anchor="w", pady=(8, 0))
-        ttk.Button(row3, text="登录", style="Accent.TButton",
+        RoundButton(row3, text="登录", kind="accent",
                    command=self._save_chaoxing).pack(side="left")
         self.cx_hint = tk.Label(row3, text="", bg=T.CARD, fg=T.TEXT_DIM,
                                 font=T.FONT_SMALL)
@@ -386,9 +386,9 @@ class SettingsPage(Page):
         # ---- 保存 ----
         bar = tk.Frame(wrap, bg=T.BG)
         bar.pack(fill="x", pady=(16, 0))
-        ttk.Button(bar, text="保存设置", style="Accent.TButton",
+        RoundButton(bar, text="保存设置", kind="accent",
                    command=self.save).pack(side="left")
-        ttk.Button(bar, text="重新读取", style="Ghost.TButton",
+        RoundButton(bar, text="重新读取", kind="ghost",
                    command=self.reload).pack(side="left", padx=(10, 0))
 
         self.reload()

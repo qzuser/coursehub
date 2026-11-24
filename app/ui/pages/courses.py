@@ -14,7 +14,7 @@ from tkinter import ttk
 from ...backend import service as SVC
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import Card, ProgressRow
+from ..widgets import Card, ProgressRow, RoundButton
 
 COLUMNS = ("pick", "platform", "name", "progress", "status")
 HEADINGS = {"pick": "选", "platform": "平台", "name": "课程",
@@ -36,22 +36,22 @@ class CoursesPage(Page):
         bar = tk.Frame(wrap, bg=T.BG)
         bar.pack(fill="x", pady=(0, 12))
 
-        self.btn_refresh = ttk.Button(bar, text="刷新列表", command=self.refresh)
+        self.btn_refresh = RoundButton(bar, text="刷新列表", command=self.refresh)
         self.btn_refresh.pack(side="left")
-        self.btn_deep = ttk.Button(bar, text="带进度统计", style="Ghost.TButton",
+        self.btn_deep = RoundButton(bar, text="带进度统计", kind="ghost",
                                    command=lambda: self.refresh(deep=True))
         self.btn_deep.pack(side="left", padx=(8, 0))
-        self.btn_all = ttk.Button(bar, text="全选", style="Ghost.TButton",
+        self.btn_all = RoundButton(bar, text="全选", kind="ghost",
                                   command=lambda: self._check_all(True))
         self.btn_all.pack(side="left", padx=(16, 0))
-        self.btn_none = ttk.Button(bar, text="全不选", style="Ghost.TButton",
+        self.btn_none = RoundButton(bar, text="全不选", kind="ghost",
                                    command=lambda: self._check_all(False))
         self.btn_none.pack(side="left", padx=(8, 0))
 
-        self.btn_run = ttk.Button(bar, text="开始刷课", style="Accent.TButton",
+        self.btn_run = RoundButton(bar, text="开始刷课", kind="accent",
                                   command=self.start)
         self.btn_run.pack(side="right")
-        self.btn_stop = ttk.Button(bar, text="停止", style="Ghost.TButton",
+        self.btn_stop = RoundButton(bar, text="停止", kind="ghost",
                                    command=self.stop, state="disabled")
         self.btn_stop.pack(side="right", padx=(0, 8))
 
@@ -70,9 +70,11 @@ class CoursesPage(Page):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
 
-        for tag, color in (("done", T.OK), ("busy", T.ACCENT), ("warn", T.WARN),
-                           ("dim", T.TEXT_DIM)):
-            self.tree.tag_configure(tag, foreground=color)
+        # 斑马纹：交替底色，长列表更好扫
+        self.tree.tag_configure("odd", background=T.CARD, foreground=T.TEXT)
+        self.tree.tag_configure("even", background=T.LINE_SOFT, foreground=T.TEXT)
+        self.tree.tag_configure("done", background=T.CARD, foreground=T.OK)
+        self.tree.tag_configure("warn", background=T.CARD, foreground=T.WARN)
         self.tree.bind("<Button-1>", self._on_click)
 
         self._checked: set[str] = set()
@@ -160,17 +162,21 @@ class CoursesPage(Page):
         iid = self.tree.insert("", "end",
                                values=("", PLAT_LABEL.get(plat, plat), "—", "", text),
                                tags=("warn",))
+        self.tree.tag_configure("warn", background=T.CARD)
         self._rows.pop(iid, None)
 
     def _add_rows(self, rows: list) -> None:
-        for r in rows:
+        for idx, r in enumerate(rows):
             mark = "☑" if False else "☐"
             prog = f"{r.done} / {r.total}" if r.total else "—"
-            tag = "done" if (r.total and r.done >= r.total) else ""
+            if r.total and r.done >= r.total:
+                tag = "done"
+            else:
+                tag = "even" if idx % 2 else "odd"
             iid = self.tree.insert("", "end",
                                    values=(mark, PLAT_LABEL.get(r.platform, r.platform),
                                            r.name, prog, r.status),
-                                   tags=(tag,) if tag else ())
+                                   tags=(tag,))
             self._rows[iid] = r
 
     def _done_loading(self) -> None:

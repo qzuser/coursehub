@@ -49,15 +49,15 @@ class MainWindow(tk.Tk):
         right.pack(side="left", fill="both", expand=True)
 
         # 顶部条
-        self.topbar = tk.Frame(right, bg=T.BG, height=60)
+        self.topbar = tk.Frame(right, bg=T.BG, height=66)
         self.topbar.pack(fill="x")
         self.topbar.pack_propagate(False)
         self.page_title = tk.Label(self.topbar, text="", bg=T.BG, fg=T.TEXT,
                                    font=T.FONT_H2, anchor="w")
-        self.page_title.pack(side="left", padx=22, pady=18)
+        self.page_title.pack(side="left", padx=26, pady=20)
         self.top_hint = tk.Label(self.topbar, text="", bg=T.BG, fg=T.TEXT_DIM,
                                  font=T.FONT_SMALL, anchor="e")
-        self.top_hint.pack(side="right", padx=22)
+        self.top_hint.pack(side="right", padx=26)
 
         tk.Frame(right, bg=T.LINE, height=1).pack(fill="x")
 
@@ -68,7 +68,7 @@ class MainWindow(tk.Tk):
         # 底部状态栏
         tk.Frame(right, bg=T.LINE, height=1).pack(fill="x")
         self.status = tk.Label(right, text="就绪", bg=T.BG_SOFT, fg=T.TEXT_DIM,
-                               font=T.FONT_SMALL, anchor="w", padx=22, pady=6)
+                               font=T.FONT_TINY, anchor="w", padx=26, pady=7)
         self.status.pack(fill="x")
 
         self._pages: dict[str, Page] = {}

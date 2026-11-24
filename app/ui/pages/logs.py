@@ -7,7 +7,7 @@ from tkinter import ttk
 
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import LogView
+from ..widgets import LogView, RoundButton
 
 
 class LogsPage(Page):
@@ -23,7 +23,7 @@ class LogsPage(Page):
         bar.pack(fill="x", pady=(0, 10))
         tk.Label(bar, text="实时输出", bg=T.BG, fg=T.TEXT, font=T.FONT_H2,
                  anchor="w").pack(side="left")
-        ttk.Button(bar, text="清空", style="Ghost.TButton",
+        RoundButton(bar, text="清空", kind="ghost",
                    command=self.clear).pack(side="right")
 
         self.view = LogView(wrap)

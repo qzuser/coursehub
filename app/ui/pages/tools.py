@@ -13,7 +13,7 @@ from tkinter import ttk
 
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import Card
+from ..widgets import Card, RoundButton
 
 ACTIONS = [
     ("captcha", "点掉验证码", "被 -12 拦住时用。会打开浏览器自动点选，不选课程就对所有知到课挨个点。"),
@@ -42,11 +42,11 @@ class ToolsPage(Page):
         tk.Label(card.body, text="结果都打到「日志」页", bg=T.CARD, fg=T.TEXT_DIM,
                  font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 12))
 
-        self.buttons: dict[str, ttk.Button] = {}
+        self.buttons: dict[str, RoundButton] = {}
         for key, label, hint in ACTIONS:
             row = tk.Frame(card.body, bg=T.CARD)
             row.pack(fill="x", pady=6)
-            btn = ttk.Button(row, text=label, width=14,
+            btn = RoundButton(row, text=label, width=14,
                              command=lambda k=key: self.run_action(k))
             btn.pack(side="left")
             self.buttons[key] = btn
