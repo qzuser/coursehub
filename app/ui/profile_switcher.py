@@ -120,7 +120,7 @@ class ProfileSwitcher(tk.Frame):
     def _ask(self, title: str, initial: str = "") -> str | None:
         from tkinter import simpledialog
 
-        return simpledialog.askstring("MOOC 中枢", title, initialvalue=initial,
+        return simpledialog.askstring("CourseHub", title, initialvalue=initial,
                                       parent=self.app)
 
     def _new(self) -> None:
@@ -151,10 +151,10 @@ class ProfileSwitcher(tk.Frame):
 
         prof = current()
         if len(list_profiles()) <= 1:
-            messagebox.showinfo("MOOC 中枢", "只剩这一个账号了，删不了", parent=self.app)
+            messagebox.showinfo("CourseHub", "只剩这一个账号了，删不了", parent=self.app)
             return
         if not messagebox.askyesno(
-            "MOOC 中枢",
+            "CourseHub",
             f"删掉「{prof.label}」？\n\n它的配置、登录态、缓存都会一起没了，不可恢复。",
             parent=self.app,
         ):

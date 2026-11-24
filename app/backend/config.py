@@ -70,7 +70,7 @@ def _fix_platform_paths() -> None:
 
     在各自项目里 parents[1] 正好是项目根；搬到 app/backend/platforms/ 之后
     会算成 app/backend/platforms，config/state/logs 就落错地方了。
-    这里统一改成指向 mooc-hub 根目录。
+    这里统一改成指向 CourseHub 根目录。
     """
     def _pd() -> Path:
         return config_path().parent       # 当前档案目录

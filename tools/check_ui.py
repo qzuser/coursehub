@@ -336,6 +336,56 @@ def main() -> int:
     app.switcher.refresh()
     check(app.switcher.name.cget("text") != "—", f"切换器显示了名字（{app.switcher.name.cget('text')}）")
 
+    # ---------- 14. 分辨率自适应 ----------
+    print("\n14) 分辨率自适应")
+    check(hasattr(app, "_screen"), "按屏幕算过尺寸")
+    if hasattr(app, "_screen"):
+        sw, sh, uw, uh = app._screen
+        gw, gh = app.winfo_width(), app.winfo_height()
+        check(gw <= sw and gh <= sh, f"窗口不超屏幕（{gw}x{gh} <= {sw}x{sh}）")
+        check(gw <= uw + 8 and gh <= uh + 8, f"也放得进可用区（{uw}x{uh}）")
+        mw, mh = app.minsize()
+        check(mw <= gw and mh <= gh, f"最小尺寸不超初始尺寸（{mw}x{mh}）")
+        check(mh <= uh, f"最小高度塞得进可用区（{mh} <= {uh}）")
+
+    # ScrollFrame：设置页内容比窗口高时必须能滚
+    from app.ui.widgets import RoundButton, ScrollFrame
+
+    def _find_scroll(w):
+        for c in w.winfo_children():
+            if isinstance(c, ScrollFrame):
+                return c
+            r = _find_scroll(c)
+            if r is not None:
+                return r
+        return None
+
+    app.show("settings")
+    _pump(app, 3.0)
+    sc = _find_scroll(app._pages["settings"])
+    check(sc is not None, "设置页套了 ScrollFrame")
+    if sc is not None:
+        check(sc.inner.winfo_height() > 0, "内容高度测到了")
+        sc.canvas.yview_moveto(1.0)
+        _pump(app, 1.2)
+        bottom = sc.canvas.yview()[1]
+        check(bottom >= 0.99, f"能滚到最底（yview 底={bottom:.2f}）")
+        sc.canvas.yview_moveto(0.0)
+        _pump(app, 0.6)
+
+    # 课程表列宽随窗口变
+    cp2 = app._pages["courses"]
+    app.show("courses")
+    _pump(app, 2.5)
+    w_before = int(cp2.tree.column("name", "width"))
+    app.geometry(f"{max(880, app.winfo_width() - 240)}x{app.winfo_height()}")
+    _pump(app, 2.5)
+    w_after = int(cp2.tree.column("name", "width"))
+    check(w_after <= w_before, f"窗口变窄后名字列跟着收（{w_before} → {w_after}）")
+    app.geometry(f"{app._screen[2] if hasattr(app, '_screen') else 1280}x"""
+                 f"{app._screen[3] if hasattr(app, '_screen') else 800}")
+    _pump(app, 1.2)
+
     print("\n11) 设置页值")
     sp = app._pages["settings"]
     sp.reload()

@@ -1,4 +1,6 @@
-﻿# MOOC 中枢
+﻿# CourseHub（刷课中枢）
+
+> 项目英文名 CourseHub，中文名「刷课中枢」。
 
 智慧树（知到 / Hike / AI 智课）+ 智慧职教（icve）+ 学习通（超星）三平台的图形化刷课工具。
 
@@ -21,7 +23,7 @@
 
 ## 跑起来
 
-**普通用户**：下载 `mooc-hub-0.4.0.zip`，解压，双击 `mooc-hub.exe`。
+**普通用户**：直接双击 `CourseHub.exe`（单文件，43 MB，不用装 Python、不用解压）
 第一次启动会在 exe 旁边自动生成 `config.ini`、`state\`、`logs\`。
 
 **开发**：
@@ -44,7 +46,7 @@ mooc-hub.bat
 tools\pack\build.bat
 ```
 
-PyInstaller onefile + windowed，产物在 `dist\mooc-hub.exe`（约 40 MB）。
+PyInstaller onefile + windowed，产物在 `dist\CourseHub.exe`（约 43 MB，带图标）。
 用 `--collect-submodules app --collect-submodules zhs` 把两个包整个收进去——
 zhs 里有不少动态 import，漏了就会在运行时报 `ModuleNotFoundError`。
 
@@ -94,6 +96,34 @@ mooc-hub/
 
 好处是打包成 exe 不用带 Qt 那一坨（PyQt5 单打包 80 MB+），坏处是没法做网页那种动效。
 用 ttk 的 clam 主题 + 自定义配色可以做得像样，改主题只动 `theme.py` 一个文件。
+
+## 界面自适应
+
+窗口尺寸按屏幕可用空间算，不写死：
+
+```
+宽 = min(1280, 屏幕宽 - 24)
+高 = min(840,  屏幕高 - 96)     ← 扣掉标题栏和任务栏
+居中显示
+最小尺寸 = min(860, 可用宽) x min(560, 可用高)
+```
+
+实测过的尺寸：
+
+| 窗口 | 课程名那一列 | 设置页 | 说明文字换行 |
+|---|---|---|---|
+| 1440×900 | 693 px | 滚动条 | 760 |
+| 1280×840 | 541 px | 滚动条 | 744 |
+| 1280×672 | 539 px | 滚动条 | 744 |
+| 1100×620 | 364 px | 滚动条 | 564 |
+| 960×570 | 224 px | 滚动条 | 424 |
+| 860×560 | 159 px | 滚动条 | 324 |
+
+1366×768 的老笔记本可用高度只有 ~672，写死 740 会被裁掉底边——现在按屏幕算就没这个问题。
+
+设置页和工具页套了 `ScrollFrame`：内容比窗口高时自动出竖向滚动条，
+矮时把滚动条收起来。验证过 860×560 下滚到底「保存设置」按钮依然可见。
+滚轮只在指针进入该区域时才接管（用 `<Enter>`/`<Leave>`，不是 `bind_all`）。
 
 ## 平台边界
 

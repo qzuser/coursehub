@@ -33,10 +33,9 @@ class Page(tk.Frame):
 class MainWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("MOOC 中枢 · 智慧树 + 智慧职教 + 学习通")
-        self.geometry("1160x740")
-        self.minsize(920, 620)
+        self.title("CourseHub · 刷课中枢")
         T.apply(self)
+        self._fit_to_screen()
 
         # ---- 布局 ----
         root = tk.Frame(self, bg=T.BG)
@@ -58,7 +57,7 @@ class MainWindow(tk.Tk):
         from .profile_switcher import ProfileSwitcher
 
         self.switcher = ProfileSwitcher(self.topbar, self)
-        self.switcher.pack(side="right", padx=(0, 22), pady=10)
+        self.switcher.pack(side="right", padx=(0, 16), pady=8)
 
         self.top_hint = tk.Label(self.topbar, text="", bg=T.BG, fg=T.TEXT_DIM,
                                  font=T.FONT_SMALL, anchor="e")
@@ -80,6 +79,29 @@ class MainWindow(tk.Tk):
         self._current = ""
         self._build_pages()
         self.show("overview")
+
+    def _fit_to_screen(self) -> None:
+        """按屏幕可用空间定初始尺寸并居中
+
+        写死 1160x740 在 1366x768 的老笔记本上会被裁掉底边
+        （可用高度只有 ~672）。这里按「屏幕宽高各留一点余量」算，
+        同时把 minsize 也压到能塞进最窄的常见分辨率。
+        """
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+
+        usable_w = max(760, sw - 24)      # 左右边框
+        usable_h = max(520, sh - 96)      # 标题栏 + 任务栏
+
+        want_w, want_h = 1280, 840
+        w = min(want_w, usable_w)
+        h = min(want_h, usable_h)
+
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2 - 24)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(min(860, usable_w), min(560, usable_h))
+        self._screen = (sw, sh, usable_w, usable_h)
 
     # ------------------------------------------------------------ 页面
 

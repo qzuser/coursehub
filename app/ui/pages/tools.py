@@ -13,7 +13,7 @@ from tkinter import ttk
 
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import Card, RoundButton
+from ..widgets import Card, RoundButton, ScrollFrame
 
 ACTIONS = [
     ("captcha", "点掉验证码", "被 -12 拦住时用。会打开浏览器自动点选，不选课程就对所有知到课挨个点。"),
@@ -32,7 +32,9 @@ class ToolsPage(Page):
         self._running = False
         self._drain()
 
-        wrap = tk.Frame(self, bg=T.BG)
+        scroller = ScrollFrame(self, bg=T.BG, pad=0)
+        scroller.pack(fill="both", expand=True)
+        wrap = tk.Frame(scroller.inner, bg=T.BG)
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
         card = Card(wrap)
@@ -43,6 +45,7 @@ class ToolsPage(Page):
                  font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 12))
 
         self.buttons: dict[str, RoundButton] = {}
+        self._hints: list[tk.Label] = []
         for key, label, hint in ACTIONS:
             row = tk.Frame(card.body, bg=T.CARD)
             row.pack(fill="x", pady=6)
@@ -50,8 +53,11 @@ class ToolsPage(Page):
                              command=lambda k=key: self.run_action(k))
             btn.pack(side="left")
             self.buttons[key] = btn
-            tk.Label(row, text=hint, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
-                     anchor="w", justify="left", wraplength=560).pack(side="left", padx=(12, 0))
+            lb = tk.Label(row, text=hint, bg=T.CARD, fg=T.TEXT_DIM,
+                          font=T.FONT_SMALL, anchor="w", justify="left",
+                          wraplength=560)
+            lb.pack(side="left", padx=(12, 0), fill="x", expand=True)
+            self._hints.append(lb)
 
         # 课程序号（probe / homework 用）
         opt = tk.Frame(card.body, bg=T.CARD)
@@ -76,6 +82,17 @@ class ToolsPage(Page):
         self.out.tag_configure("err", foreground=T.ERR)
         self.out.tag_configure("dim", foreground=T.TEXT_DIM)
         self._say("还没跑过工具动作。", "dim")
+        self.bind("<Configure>", self._fit_hints)
+
+    def _fit_hints(self, _e: tk.Event | None = None) -> None:
+        """说明文字的换行宽度跟着窗口走，小屏不至于把按钮挤没"""
+        try:
+            w = self.winfo_width()
+        except Exception:  # noqa: BLE001
+            return
+        wrap = max(220, min(760, w - 340))
+        for lb in self._hints:
+            lb.configure(wraplength=wrap)
 
     # ------------------------------------------------------------ 线程
 

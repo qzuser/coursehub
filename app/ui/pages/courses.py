@@ -66,6 +66,7 @@ class CoursesPage(Page):
             self.tree.column(col, width=WIDTHS[col],
                              anchor="center" if col in ("pick", "platform", "progress") else "w")
         self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Configure>", self._fit_columns)
         sb = ttk.Scrollbar(table_card.body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -94,6 +95,21 @@ class CoursesPage(Page):
         self.row_task.pack(fill="x")
         self.row_overall = ProgressRow(prog.body, "整体")
         self.row_overall.pack(fill="x", pady=(12, 0))
+
+    def _fit_columns(self, event: tk.Event | None = None) -> None:
+        """列宽按实际宽度分：课程名那列吃掉剩下的空间
+
+        小屏（比如 1366 宽）时固定列不变、名字列自动收窄，不会出现横向滚动条。
+        """
+        try:
+            total = self.tree.winfo_width()
+        except Exception:  # noqa: BLE001
+            return
+        if total < 160:
+            return
+        fixed = WIDTHS["pick"] + WIDTHS["platform"] + WIDTHS["progress"] + WIDTHS["status"]
+        name_w = max(160, total - fixed - 22)
+        self.tree.column("name", width=name_w, stretch=True)
 
     # ------------------------------------------------------------ 拉数据
 

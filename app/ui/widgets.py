@@ -184,7 +184,7 @@ class Card(tk.Frame):
     tkinter 没有阴影，用「更亮的边框 + 比背景亮一档的底色」做出浮起来的感觉。
     """
 
-    def __init__(self, master: tk.Misc, pad: int = 18, title: str = "",
+    def __init__(self, master: tk.Misc, pad: int = 16, title: str = "",
                  subtitle: str = "", **kw) -> None:
         super().__init__(master, bg=T.CARD, highlightbackground=T.LINE,
                          highlightcolor=T.LINE, highlightthickness=1, **kw)
@@ -390,6 +390,72 @@ class ProgressRow(tk.Frame):
             self.note.configure(text=note)
 
 
+# ---------------------------------------------------------------- 可滚动容器
+
+
+class ScrollFrame(tk.Frame):
+    """内容比窗口高时自动出竖向滚动条
+
+    小屏（1366x768 / 1280x720）上设置页一屏放不下，没有这个底部的
+    「保存设置」按钮就被裁到屏幕外了。
+
+    要点：
+    - inner 的宽度始终等于 canvas 宽度（横向不滚）
+    - 内容比可视区矮时把滚动条收起来，免得白占 8px
+    - 滚轮只在指针进入这个区域时接管（用 <Enter>/<Leave> 而不是 bind_all，
+      否则会抢掉别处的滚轮）
+    """
+
+    def __init__(self, master: tk.Misc, bg: str = T.BG, pad: int = 0) -> None:
+        super().__init__(master, bg=bg)
+        self._bg = bg
+
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.vsb = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview,
+                                width=8, bg=T.LINE, troughcolor=bg,
+                                activebackground=T.TEXT_FAINT, borderwidth=0,
+                                highlightthickness=0, relief="flat")
+        self.canvas.configure(yscrollcommand=self._on_scroll_set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        self._win = self.canvas.create_window((pad, pad), window=self.inner, anchor="nw")
+
+        self.inner.bind("<Configure>", self._on_inner)
+        self.canvas.bind("<Configure>", self._on_canvas)
+        self.canvas.bind("<Enter>", self._bind_wheel)
+        self.canvas.bind("<Leave>", self._unbind_wheel)
+
+    # ---- 尺寸 ----
+
+    def _on_inner(self, _e=None) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas(self, e) -> None:
+        self.canvas.itemconfigure(self._win, width=max(1, e.width - 2))
+        self._on_inner()
+
+    def _on_scroll_set(self, low: str, high: str) -> None:
+        need = not (float(low) <= 0.0 and float(high) >= 1.0)
+        if need and not self.vsb.winfo_ismapped():
+            self.vsb.pack(side="right", fill="y")
+        elif not need and self.vsb.winfo_ismapped():
+            self.vsb.pack_forget()
+        self.vsb.set(low, high)
+
+    # ---- 滚轮 ----
+
+    def _bind_wheel(self, _e=None) -> None:
+        self.canvas.bind_all("<MouseWheel>", self._on_wheel)
+
+    def _unbind_wheel(self, _e=None) -> None:
+        self.canvas.unbind_all("<MouseWheel>")
+
+    def _on_wheel(self, e) -> None:
+        if self.vsb.winfo_ismapped():
+            self.canvas.yview_scroll(int(-e.delta / 120), "units")
+
+
 # ---------------------------------------------------------------- 侧边栏
 
 
@@ -398,7 +464,7 @@ class Sidebar(tk.Frame):
 
     def __init__(self, master: tk.Misc, items: list[tuple[str, str, str]],
                  on_select: Callable[[str], None]) -> None:
-        super().__init__(master, bg=T.BG_SOFT, width=200)
+        super().__init__(master, bg=T.BG_SOFT, width=196)
         self.pack_propagate(False)
         self._on_select = on_select
         self._buttons: dict[str, tk.Frame] = {}
@@ -409,7 +475,7 @@ class Sidebar(tk.Frame):
         head = tk.Frame(self, bg=T.BG_SOFT, height=84)
         head.pack(fill="x")
         head.pack_propagate(False)
-        tk.Label(head, text="MOOC 中枢", bg=T.BG_SOFT, fg=T.TEXT,
+        tk.Label(head, text="CourseHub", bg=T.BG_SOFT, fg=T.TEXT,
                  font=(T.FAMILY, 14, "bold")).pack(side="left", padx=20, pady=27)
         tk.Label(head, text="三平台", bg=T.ACCENT_SOFT, fg=T.ACCENT,
                  font=T.FONT_TINY, padx=6, pady=2).pack(side="left")

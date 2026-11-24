@@ -15,7 +15,7 @@ from tkinter import ttk
 
 from .. import theme as T
 from ..main_window import Page
-from ..widgets import Card, RoundButton
+from ..widgets import Card, RoundButton, ScrollFrame
 
 
 class Field:
@@ -24,7 +24,7 @@ class Field:
     def __init__(self, master: tk.Misc, label: str, hint: str = "",
                  width: int = 22, show: str = "") -> None:
         row = tk.Frame(master, bg=T.CARD)
-        row.pack(fill="x", pady=6)
+        row.pack(fill="x", pady=4)
         tk.Label(row, text=label, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
                  width=14, anchor="w").pack(side="left")
         self.var = tk.StringVar()
@@ -302,7 +302,9 @@ class SettingsPage(Page):
         self._q: queue.Queue = queue.Queue()
         self._drain()
 
-        wrap = tk.Frame(self, bg=T.BG)
+        scroller = ScrollFrame(self, bg=T.BG, pad=0)
+        scroller.pack(fill="both", expand=True)
+        wrap = tk.Frame(scroller.inner, bg=T.BG)
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
         # ---- 平台边界（先看这个再调参数）----
@@ -310,10 +312,9 @@ class SettingsPage(Page):
         c0.pack(fill="x", pady=(0, 14))
         tk.Label(c0.body, text="平台边界：哪个能开多线程、哪个能提倍速", bg=T.CARD,
                  fg=T.TEXT, font=T.FONT_H2, anchor="w").pack(fill="x")
-        tk.Label(c0.body, text="下面的倍速/线程是全局的，但两个平台耐受度完全相反，"
-                              "所以按平台分开刷的时候记得改回来",
+        tk.Label(c0.body, text="倍速/线程是全局的，三个平台耐受度相反——换平台刷记得改回来",
                  bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
-                 anchor="w", justify="left").pack(fill="x", pady=(2, 10))
+                 anchor="w", justify="left").pack(fill="x", pady=(2, 8))
 
         from ...backend.limits import LIMITS
 
@@ -342,10 +343,9 @@ class SettingsPage(Page):
             tk.Label(grid, text=note, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
                      anchor="w").grid(row=row, column=3, sticky="w", pady=3)
 
-        tk.Label(c0.body,
-                 text="绿 = 这个平台吃得住，橙 = 别碰。鼠标停在下面「倍速」「线程数」上能看到详细原因。",
-                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
-                 anchor="w", justify="left").pack(fill="x", pady=(10, 0))
+        tk.Label(c0.body, text="绿 = 吃得住，橙 = 别碰",
+                 bg=T.CARD, fg=T.TEXT_FAINT, font=T.FONT_TINY,
+                 anchor="w").pack(fill="x", pady=(8, 0))
 
         # ---- 刷课参数 ----
         c1 = Card(wrap)
@@ -360,7 +360,7 @@ class SettingsPage(Page):
 
         # ---- 题库 ----
         c2 = Card(wrap)
-        c2.pack(fill="x", pady=(14, 0))
+        c2.pack(fill="x", pady=(12, 0))
         tk.Label(c2.body, text="题库（刷题用）", bg=T.CARD, fg=T.TEXT,
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
@@ -372,7 +372,7 @@ class SettingsPage(Page):
 
         # ---- 账号 ----
         c3 = Card(wrap)
-        c3.pack(fill="x", pady=(14, 0))
+        c3.pack(fill="x", pady=(12, 0))
         tk.Label(c3.body, text="账号", bg=T.CARD, fg=T.TEXT,
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
@@ -385,7 +385,7 @@ class SettingsPage(Page):
 
         # ---- 保存 ----
         bar = tk.Frame(wrap, bg=T.BG)
-        bar.pack(fill="x", pady=(16, 0))
+        bar.pack(fill="x", pady=(12, 0))
         RoundButton(bar, text="保存设置", kind="accent",
                    command=self.save).pack(side="left")
         RoundButton(bar, text="重新读取", kind="ghost",

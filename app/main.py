@@ -32,7 +32,7 @@ def main() -> int:
 
     moved = migrate_legacy()      # 老的单账号数据搬进 profiles/
     if moved:
-        print(f"[mooc-hub] 已把原来的配置和登录态迁到档案「{moved}」")
+        print(f"[CourseHub] 已把原来的配置和登录态迁到档案「{moved}」")
 
     from .backend.config import ensure_config
 
