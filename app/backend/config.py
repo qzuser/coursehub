@@ -28,6 +28,32 @@ for _d in (STATE_DIR, LOG_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 
+def _fix_platform_paths() -> None:
+    """两个平台原来的 paths.py 用 `parents[1]` 当项目根
+
+    在各自项目里 parents[1] 正好是项目根；搬到 app/backend/platforms/ 之后
+    会算成 app/backend/platforms，config/state/logs 就落错地方了。
+    这里统一改成指向 mooc-hub 根目录。
+    """
+    try:
+        from .platforms.zhs import paths as zp
+
+        zp.project_dir = lambda: ROOT      # type: ignore[assignment]
+        zp.bundle_dir = lambda: ROOT       # type: ignore[assignment]
+    except Exception:  # noqa: BLE001,S110
+        pass
+    try:
+        from .platforms.icve import paths as ip
+
+        ip.project_dir = lambda: ROOT      # type: ignore[assignment]
+        ip.bundle_dir = lambda: ROOT       # type: ignore[assignment]
+    except Exception:  # noqa: BLE001,S110
+        pass
+
+
+_fix_platform_paths()
+
+
 def load_settings(path: str | Path | None = None) -> Any:
     """读配置；缺失的段和键会用默认值补齐"""
     from .platforms.zhs.config import load

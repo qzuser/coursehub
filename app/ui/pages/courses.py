@@ -1,23 +1,26 @@
-"""课程页：合并两个平台的课程列表，勾选后开刷"""
+"""课程页：合并两个平台的课程列表，勾选后开刷
+
+后端调用一律丢到后台线程，结果用 `after(0, ...)` 回主线程更新界面
+（tkinter 不是线程安全的，跨线程碰控件会随机崩）。
+"""
 
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 
+from ...backend import service as SVC
 from .. import theme as T
 from ..main_window import Page
 from ..widgets import Card, ProgressRow
 
 COLUMNS = ("pick", "platform", "name", "progress", "status")
-HEADINGS = {
-    "pick": "选",
-    "platform": "平台",
-    "name": "课程",
-    "progress": "进度",
-    "status": "状态",
-}
-WIDTHS = {"pick": 44, "platform": 96, "name": 400, "progress": 120, "status": 160}
+HEADINGS = {"pick": "选", "platform": "平台", "name": "课程",
+            "progress": "进度", "status": "状态"}
+WIDTHS = {"pick": 44, "platform": 96, "name": 400, "progress": 120, "status": 180}
+PLAT_LABEL = {"zhs": "智慧树", "icve": "智慧职教"}
 
 
 class CoursesPage(Page):
@@ -35,9 +38,12 @@ class CoursesPage(Page):
 
         self.btn_refresh = ttk.Button(bar, text="刷新列表", command=self.refresh)
         self.btn_refresh.pack(side="left")
+        self.btn_deep = ttk.Button(bar, text="带进度统计", style="Ghost.TButton",
+                                   command=lambda: self.refresh(deep=True))
+        self.btn_deep.pack(side="left", padx=(8, 0))
         self.btn_all = ttk.Button(bar, text="全选", style="Ghost.TButton",
                                   command=lambda: self._check_all(True))
-        self.btn_all.pack(side="left", padx=(8, 0))
+        self.btn_all.pack(side="left", padx=(16, 0))
         self.btn_none = ttk.Button(bar, text="全不选", style="Ghost.TButton",
                                    command=lambda: self._check_all(False))
         self.btn_none.pack(side="left", padx=(8, 0))
@@ -50,7 +56,7 @@ class CoursesPage(Page):
         self.btn_stop.pack(side="right", padx=(0, 8))
 
         # ---- 课程表 ----
-        table_card = Card(wrap, pad=T.LINE_SOFT_PAD if hasattr(T, "LINE_SOFT_PAD") else 8)
+        table_card = Card(wrap)
         table_card.pack(fill="both", expand=True)
 
         self.tree = ttk.Treeview(table_card.body, columns=COLUMNS, show="headings",
@@ -64,16 +70,22 @@ class CoursesPage(Page):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
 
-        self.tree.tag_configure("zhs", foreground=T.TEXT)
-        self.tree.tag_configure("icve", foreground=T.TEXT)
-        self.tree.tag_configure("done", foreground=T.OK)
-        self.tree.tag_configure("busy", foreground=T.ACCENT)
+        for tag, color in (("done", T.OK), ("busy", T.ACCENT), ("warn", T.WARN),
+                           ("dim", T.TEXT_DIM)):
+            self.tree.tag_configure(tag, foreground=color)
         self.tree.bind("<Button-1>", self._on_click)
 
         self._checked: set[str] = set()
-        self._rows: dict[str, dict] = {}
+        self._rows: dict[str, SVC.CourseRow] = {}
+        self._stop = threading.Event()
+        self._busy = False
+        # 后台线程 → 主线程的唯一通道。
+        # 子线程里连 tkinter 的 after() 都不该调（它本质是 tk.call），
+        # 所以用队列，主线程自己定时来取。
+        self._q: queue.Queue = queue.Queue()
+        self._drain()
 
-        # ---- 当前进度 ----
+        # ---- 进度 ----
         prog = Card(wrap)
         prog.pack(fill="x", pady=(12, 0))
         self.row_task = ProgressRow(prog.body, "当前任务")
@@ -81,41 +93,95 @@ class CoursesPage(Page):
         self.row_overall = ProgressRow(prog.body, "整体")
         self.row_overall.pack(fill="x", pady=(12, 0))
 
-    # ------------------------------------------------------------ 数据
+    # ------------------------------------------------------------ 拉数据
 
-    def refresh(self) -> None:
-        """拉两个平台的课程（现在是占位数据，下一步接真实后端）"""
+    def refresh(self, deep: bool = False) -> None:
+        if self._busy:
+            self.app.set_status("正在读取，稍等…")
+            return
+        self._busy = True
+        self.btn_refresh.configure(state="disabled")
+        self.btn_deep.configure(state="disabled")
         self.tree.delete(*self.tree.get_children())
         self._rows.clear()
         self._checked.clear()
+        self.app.set_status("正在读取课程列表…" + ("（要展开每门课，会慢一些）" if deep else ""))
+        self._log_async("info", "开始读取课程列表" + ("（深统计）" if deep else ""))
+        threading.Thread(target=self._load_worker, args=(deep,), daemon=True).start()
 
-        demo = [
-            ("zhs", "[知到] 文学修养与大学生活", "32 / 32", "已完成"),
-            ("zhs", "[知到] 形势与政策", "19 / 19", "已完成"),
-            ("zhs", "[知到] 东北抗联精神", "61 / 61", "已完成"),
-            ("zhs", "[Hike] 纲要课19电商34班", "12 / 12", "已完成"),
-            ("icve", "[智慧职教] 示例课程", "— / —", "未登录"),
-        ]
-        for idx, (plat, name, prog, status) in enumerate(demo):
-            iid = f"r{idx}"
-            tag = plat
-            if status == "已完成":
-                tag = "done"
-            self.tree.insert("", "end", iid=iid,
-                             values=("☐", "智慧树" if plat == "zhs" else "智慧职教",
-                                     name, prog, status),
-                             tags=(tag,))
-            self._rows[iid] = {"platform": plat, "name": name, "status": status}
+    def _load_worker(self, deep: bool) -> None:
+        for plat in ("zhs", "icve"):
+            try:
+                svc = SVC.make(plat, self._log_async)
+                if not svc.logged_in():
+                    self._ui(self._add_notice, plat, "未登录 —— 到「设置」页扫码")
+                    continue
+                rows = svc.courses(deep=deep)
+                self._ui(self._add_rows, rows)
+            except SVC.NotLoggedIn as exc:
+                self._ui(self._add_notice, plat, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                self._log_async("err", f"{PLAT_LABEL.get(plat, plat)} 读取失败："
+                                     f"{type(exc).__name__}: {exc}")
+                self._ui(self._add_notice, plat, f"读取失败：{type(exc).__name__}")
+        self._ui(self._done_loading)
 
-        self.app.set_hint(f"共 {len(demo)} 门课程")
-        self.app.set_status("课程列表已刷新（当前为占位数据，下一步接真实后端）")
+    def _drain(self) -> None:
+        """主线程定时把后台线程排进来的活儿做掉"""
+        try:
+            while True:
+                fn, args = self._q.get_nowait()
+                try:
+                    fn(*args)
+                except Exception as exc:  # noqa: BLE001
+                    self.app.log("err", f"界面更新失败：{type(exc).__name__}: {exc}")
+        except queue.Empty:
+            pass
+        try:
+            self.after(80, self._drain)
+        except tk.TclError:
+            pass            # 窗口已销毁
+
+    def _ui(self, fn, *args) -> None:
+        """后台线程只能往队列里丢，绝不能直接碰控件"""
+        self._q.put((fn, args))
+
+    def _log_async(self, level: str, message: str) -> None:
+        self._ui(self.app.log, level, message)
+
+    def _add_notice(self, plat: str, text: str) -> None:
+        iid = self.tree.insert("", "end",
+                               values=("", PLAT_LABEL.get(plat, plat), "—", "", text),
+                               tags=("warn",))
+        self._rows.pop(iid, None)
+
+    def _add_rows(self, rows: list) -> None:
+        for r in rows:
+            mark = "☑" if False else "☐"
+            prog = f"{r.done} / {r.total}" if r.total else "—"
+            tag = "done" if (r.total and r.done >= r.total) else ""
+            iid = self.tree.insert("", "end",
+                                   values=(mark, PLAT_LABEL.get(r.platform, r.platform),
+                                           r.name, prog, r.status),
+                                   tags=(tag,) if tag else ())
+            self._rows[iid] = r
+
+    def _done_loading(self) -> None:
+        self._busy = False
+        self.btn_refresh.configure(state="normal")
+        self.btn_deep.configure(state="normal")
+        n = len(self._rows)
+        self.app.set_hint(f"{n} 门可刷课程")
+        self.app.set_status(f"课程列表已更新（{n} 门）")
+        self.app.log("ok", f"课程列表读取完成，共 {n} 门")
+
+    # ------------------------------------------------------------ 勾选
 
     def _on_click(self, event: tk.Event) -> None:
         row = self.tree.identify_row(event.y)
         col = self.tree.identify_column(event.x)
-        if not row or col != "#1":
-            return
-        self._toggle(row)
+        if row and col == "#1" and row in self._rows:
+            self._toggle(row)
 
     def _toggle(self, iid: str) -> None:
         cur = self.tree.set(iid, "pick")
@@ -128,27 +194,72 @@ class CoursesPage(Page):
 
     def _check_all(self, on: bool) -> None:
         for iid in self.tree.get_children():
+            if iid not in self._rows:      # 提示行不可勾
+                continue
             self.tree.set(iid, "pick", "☑" if on else "☐")
-        if on:
-            self._checked = set(self.tree.get_children())
-        else:
-            self._checked.clear()
+        self._checked = set(self._rows) if on else set()
 
-    # ------------------------------------------------------------ 动作
+    # ------------------------------------------------------------ 开刷
 
     def start(self) -> None:
-        if not self._checked:
+        if self._busy:
+            self.app.set_status("还在读取，稍等")
+            return
+        picks = [self._rows[i] for i in self._checked if i in self._rows]
+        if not picks:
             self.app.set_status("先勾选要刷的课程")
             return
-        names = [self._rows[i]["name"] for i in self._checked if i in self._rows]
-        self.app.log("info", f"准备刷 {len(names)} 门课：" + "、".join(names))
-        self.app.set_status("后端还没接上，下一轮就能真跑")
-        self.row_task.update(0, "等待后端接入")
+        self._stop.clear()
         self.btn_stop.configure(state="normal")
+        self.btn_run.configure(state="disabled")
+        names = "、".join(r.name[:16] for r in picks[:5])
+        self.app.log("info", f"开始刷 {len(picks)} 门：{names}")
+        self.app.set_status("正在刷课…")
+        threading.Thread(target=self._run_worker, args=(picks,), daemon=True).start()
+
+    def _run_worker(self, picks: list) -> None:
+        by_plat: dict[str, list] = {}
+        for r in picks:
+            by_plat.setdefault(r.platform, []).append(r)
+
+        total = len(picks)
+        for idx, (plat, rows) in enumerate(by_plat.items(), 1):
+            if self._stop.is_set():
+                break
+            svc = SVC.make(plat, self._log_async)
+            self.app.log("info", f"[{idx}/{len(by_plat)}] {PLAT_LABEL.get(plat, plat)}：{len(rows)} 门")
+
+            def on_progress(name: str, pct: float, note: str = "") -> None:
+                self._ui(self.row_task.update, pct, name, note)
+
+            try:
+                svc.brush(rows, on_progress, self._stop)
+            except NotImplementedError:
+                self._ui(self._brush_todo, plat)
+            except Exception as exc:  # noqa: BLE001
+                self.app.log("err", f"{PLAT_LABEL.get(plat, plat)} 刷课失败："
+                                    f"{type(exc).__name__}: {exc}")
+        self._ui(self._done_brush, total)
+
+    def _brush_todo(self, plat: str) -> None:
+        msg = f"{PLAT_LABEL.get(plat, plat)} 的开刷还没接到界面（后端已有 runner）"
+        self.app.log("warn", msg)
+        self.row_task.update(0, "这一版还没接开刷")
+
+    def _done_brush(self, total: int) -> None:
+        self.btn_run.configure(state="normal")
+        self.btn_stop.configure(state="disabled")
+        if self._stop.is_set():
+            self.app.set_status("已停止")
+            self.app.log("warn", "用户停止")
+        else:
+            self.app.set_status(f"处理完 {total} 门（开刷功能下一版接通）")
 
     def stop(self) -> None:
-        self.app.log("warn", "已请求停止")
+        self._stop.set()
+        self.app.log("warn", "已请求停止，等当前任务收尾")
         self.btn_stop.configure(state="disabled")
 
     def on_show(self) -> None:
-        self.refresh()
+        if not self._rows and not self._busy:
+            self.refresh()

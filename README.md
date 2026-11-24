@@ -6,7 +6,7 @@
 
 ## 状态
 
-**v0.1.0 — 界面骨架完成，后端待接**
+**v0.2.0 — 课程页接上真实后端（异步 + 线程安全）**
 
 | 部分 | 状态 |
 |---|---|
@@ -14,8 +14,9 @@
 | 两个平台的后端代码合并进 `app/backend/platforms/` | ✅ 完成（26 个 py） |
 | 配置统一到一份 `config.ini` | ✅ 完成（读写验证过） |
 | 界面自检 `tools/check_ui.py` | ✅ 39 项全过 |
-| 课程列表接真实后端 | ⏳ 下一步 |
-| 扫码登录、开刷、实时进度 | ⏳ 下一步 |
+| 课程列表接真实后端 | ✅ 完成（异步加载，未登录会明确提示） |
+| 扫码登录 | ⏳ 下一步 |
+| 开刷 + 实时进度 | ⏳ 下一步（后端 runner 已有，等接口对接） |
 | PyInstaller 打包成单文件 exe | ⏳ 下一步 |
 
 ## 跑起来
@@ -49,6 +50,7 @@ mooc-hub/
     main.py
     backend/
       config.py          统一配置（读写 config.ini + state/secrets.ini）
+      service.py         平台服务层：CourseRow + ZhsService / IcveService
       platforms/
         zhs/             智慧树（从 zhs-multi 整包搬来，16 个 py）
         icve/            智慧职教（从 icve-multi 整包搬来，10 个 py）

@@ -26,6 +26,24 @@ def check(cond: object, label: str) -> None:
         print(f"  [!!] {label}")
 
 
+def _pump(app, seconds: float) -> None:
+    """跑事件循环等后台线程回来（tkinter 里必须让主线程转起来）"""
+    import time as _t
+
+    end = _t.time() + seconds
+    while _t.time() < end:
+        try:
+            app.update()
+        except Exception:  # noqa: BLE001
+            break
+        if not app._pages.get("courses")._busy:
+            for _ in range(6):        # 再多转几圈，让 after(0, ...) 落地
+                app.update()
+                _t.sleep(0.03)
+            return
+        _t.sleep(0.05)
+
+
 def main() -> int:
     import tkinter as tk
 
@@ -95,22 +113,65 @@ def main() -> int:
     save_settings(st)
     check(abs(float(load_settings().speed) - old_speed) < 0.01, "改回原值")
 
-    # ---------- 6. 课程页交互 ----------
-    print("\n6) 课程页")
+    # ---------- 6. 课程页（真实 service，未登录分支）----------
+    print("\n6) 课程页 · 未登录分支")
     cp = app._pages["courses"]
     app.show("courses")
     cp.refresh()
+    _pump(app, 12.0)
+    check(not cp._busy, "刷新线程跑完了")
     rows = cp.tree.get_children()
-    check(len(rows) > 0, f"刷新后有课程行（{len(rows)}）")
-    cp._check_all(True)
-    check(len(cp._checked) == len(rows), f"全选生效（{len(cp._checked)}）")
-    cp._toggle(rows[0])
-    check(rows[0] not in cp._checked, "单行取消勾选")
-    cp._check_all(False)
-    check(not cp._checked, "全不选清空")
+    check(len(rows) >= 1, f"未登录时也有提示行（{len(rows)}）")
+    texts = [cp.tree.set(i, "status") for i in rows]
+    check(any("未登录" in s or "失败" in s for s in texts), f"提示行写的是未登录（{texts[:2]}）")
 
-    # ---------- 7. 设置页 ----------
-    print("\n7) 设置页")
+    # ---------- 7. 课程页（mock service，勾选逻辑）----------
+    print("\n7) 课程页 · 勾选（假数据）")
+    from app.backend import service as SVC
+
+    real_make = SVC.make
+
+    class FakeSvc(SVC.PlatformService):
+        key = "zhs"
+        label = "假平台"
+
+        def logged_in(self) -> bool:
+            return True
+
+        def courses(self, deep: bool = False) -> list:
+            return [
+                SVC.CourseRow("zhs", "1", "[知到] 测试课一", 32, 32, "已完成"),
+                SVC.CourseRow("zhs", "2", "[知到] 测试课二", 19, 5, "待刷 14"),
+                SVC.CourseRow("hike", "3", "[Hike] 测试课三", 12, 0, "待刷 12"),
+            ]
+
+    def fake_make(platform, log=None):
+        if platform == "zhs":
+            return FakeSvc(log)
+        raise SVC.NotLoggedIn("另一个平台未登录")
+
+    SVC.make = fake_make
+    try:
+        cp.refresh()
+        _pump(app, 12.0)
+        rows = cp.tree.get_children()
+        pickable = [i for i in rows if i in cp._rows]
+        check(len(pickable) == 3, f"mock 三行都进了 _rows（{len(pickable)}）")
+        check(cp.tree.set(pickable[0], "progress") == "32 / 32", "进度列格式对")
+        check(cp.tree.set(pickable[1], "status") == "待刷 14", "状态列回显")
+
+        cp._check_all(True)
+        check(len(cp._checked) == 3, f"全选只勾可刷行（{len(cp._checked)}）")
+        cp._toggle(pickable[0])
+        check(pickable[0] not in cp._checked, "单行取消")
+        check(cp.tree.set(pickable[0], "pick") == "☐", "勾选标记变回 ☐")
+        cp._check_all(False)
+        check(not cp._checked, "全不选")
+    finally:
+        SVC.make = real_make
+
+    # ---------- 8. 设置页 ----------
+        print("\n8) 设置页")
     sp = app._pages["settings"]
     sp.reload()
     check(sp.f_speed.get() != "", f"倍速框有值（{sp.f_speed.get()}）")
