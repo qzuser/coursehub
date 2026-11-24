@@ -305,6 +305,48 @@ class SettingsPage(Page):
         wrap = tk.Frame(self, bg=T.BG)
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
+        # ---- 平台边界（先看这个再调参数）----
+        c0 = Card(wrap)
+        c0.pack(fill="x", pady=(0, 14))
+        tk.Label(c0.body, text="平台边界：哪个能开多线程、哪个能提倍速", bg=T.CARD,
+                 fg=T.TEXT, font=T.FONT_H2, anchor="w").pack(fill="x")
+        tk.Label(c0.body, text="下面的倍速/线程是全局的，但两个平台耐受度完全相反，"
+                              "所以按平台分开刷的时候记得改回来",
+                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 anchor="w", justify="left").pack(fill="x", pady=(2, 10))
+
+        from ...backend.limits import LIMITS
+
+        grid = tk.Frame(c0.body, bg=T.CARD)
+        grid.pack(fill="x")
+        heads = ("平台", "线程", "倍速", "说明")
+        for col, h in enumerate(heads):
+            tk.Label(grid, text=h, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                     anchor="w").grid(row=0, column=col, sticky="w",
+                                      padx=(0, 14), pady=(0, 6))
+
+        for row, key in enumerate(("zhs", "icve", "chaoxing"), start=1):
+            lim = LIMITS[key]
+            tk.Label(grid, text=lim.label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+                     anchor="w").grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
+            tk.Label(grid, text=lim.jobs, bg=T.CARD,
+                     fg=T.OK if lim.jobs_good else T.WARN,
+                     font=T.FONT_UI, anchor="w").grid(row=row, column=1, sticky="w",
+                                                      padx=(0, 14), pady=3)
+            tk.Label(grid, text=lim.speed, bg=T.CARD,
+                     fg=T.OK if lim.speed_good else T.WARN,
+                     font=T.FONT_UI, anchor="w").grid(row=row, column=2, sticky="w",
+                                                      padx=(0, 14), pady=3)
+            note = (("多线程 OK　" if lim.jobs_good else "单线程　")
+                    + ("能提倍速" if lim.speed_good else "别提倍速"))
+            tk.Label(grid, text=note, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                     anchor="w").grid(row=row, column=3, sticky="w", pady=3)
+
+        tk.Label(c0.body,
+                 text="绿 = 这个平台吃得住，橙 = 别碰。鼠标停在下面「倍速」「线程数」上能看到详细原因。",
+                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 anchor="w", justify="left").pack(fill="x", pady=(10, 0))
+
         # ---- 刷课参数 ----
         c1 = Card(wrap)
         c1.pack(fill="x")
@@ -312,7 +354,7 @@ class SettingsPage(Page):
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
         self.f_speed = Field(c1.body, "倍速", "0.1 ~ 100（1 秒真实时间推进几秒视频）")
-        self.f_jobs = Field(c1.body, "线程数", "智慧树建议 1，多了会撞验证码")
+        self.f_jobs = Field(c1.body, "线程数", "按平台调，见上面那张表")
         self.f_threshold = Field(c1.body, "完成阈值", "0.91 = 播到 91% 就算完成")
         self.f_rest = Field(c1.body, "每几条休息", "0 = 不休息")
 
