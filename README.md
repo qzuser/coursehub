@@ -6,7 +6,7 @@
 
 ## 状态
 
-**v0.3.0 — 扫码登录 + 开刷接通**
+**v0.4.0 — 打包成 exe，双击即用**
 
 | 部分 | 状态 |
 |---|---|
@@ -17,9 +17,14 @@
 | 课程列表接真实后端 | ✅ 完成（异步加载，未登录会明确提示） |
 | 扫码登录（智慧树二维码画在界面里 / 智慧职教粘 token） | ✅ 完成 |
 | 开刷 + 实时进度 | ✅ 完成（console 输出导到日志面板） |
-| PyInstaller 打包成单文件 exe | ⏳ 下一步 |
+| PyInstaller 打包成单文件 exe | ✅ 完成（40.6 MB，双击即用） |
 
 ## 跑起来
+
+**普通用户**：下载 `mooc-hub-0.4.0.zip`，解压，双击 `mooc-hub.exe`。
+第一次启动会在 exe 旁边自动生成 `config.ini`、`state\`、`logs\`。
+
+**开发**：
 
 ```bat
 mooc-hub.bat
@@ -32,6 +37,16 @@ mooc-hub.bat
 ```
 
 需要和 `D:\Docker\git clone\.venv-zhs` 这个 venv 配合（里面装了 zhs、httpx、pycryptodome）。
+
+## 打包
+
+```bat
+tools\pack\build.bat
+```
+
+PyInstaller onefile + windowed，产物在 `dist\mooc-hub.exe`（约 40 MB）。
+用 `--collect-submodules app --collect-submodules zhs` 把两个包整个收进去——
+zhs 里有不少动态 import，漏了就会在运行时报 `ModuleNotFoundError`。
 
 ## 自检
 

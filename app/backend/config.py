@@ -15,11 +15,24 @@
 from __future__ import annotations
 
 import configparser
+import sys
 from pathlib import Path
 from typing import Any
 
-# mooc-hub/app/backend/config.py → 项目根
-ROOT = Path(__file__).resolve().parents[2]
+
+def _root() -> Path:
+    """配置 / state / logs 的落点
+
+    源码运行：app/backend/config.py → 往上三层就是项目根
+    打包成 exe：`__file__` 在 PyInstaller 的临时解包目录里，那个目录每次启动都变、
+                     退出就删，绝不能往里写东西 —— 改用 exe 所在目录。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+ROOT = _root()
 CONFIG_PATH = ROOT / "config.ini"
 STATE_DIR = ROOT / "state"
 LOG_DIR = ROOT / "logs"
@@ -52,6 +65,52 @@ def _fix_platform_paths() -> None:
 
 
 _fix_platform_paths()
+
+
+DEFAULT_INI = """[common]
+jobs = 1
+speed = 2.0
+threshold = 0.91
+delay = 0.4
+stagger = 2.0
+unblock_wait = 900
+
+[stealth]
+adaptive = true
+rest_every = 6
+rest_seconds = 15-30
+night_off = false
+night_from = 0
+night_to = 6
+max_per_day = 0
+device_tag = zhs
+
+[ai]
+learn_optional = true
+video_threshold = 90
+
+[homework]
+enable = false
+threshold = 100
+max_submit = 2
+require_all = true
+
+[question_bank]
+enabled = true
+token =
+url = https://tk.enncy.cn/query
+
+[output]
+verbose = false
+color = true
+"""
+
+
+def ensure_config() -> Path:
+    """首次启动生成一份带默认值的 config.ini（用户能直接改）"""
+    if not CONFIG_PATH.exists():
+        CONFIG_PATH.write_text(DEFAULT_INI, encoding="utf-8")
+    return CONFIG_PATH
 
 
 def load_settings(path: str | Path | None = None) -> Any:
