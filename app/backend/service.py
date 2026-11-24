@@ -300,8 +300,13 @@ class IcveService(PlatformService):
             self.log("info", f"智慧职教：读到 {len(items)} 门课")
             rows: list[CourseRow] = []
             for course in items:
-                row = CourseRow(platform="icve", key=str(getattr(course, "id", "")),
-                                name=getattr(course, "name", "?"), raw=course)
+                row = CourseRow(platform="icve",
+                                key=str(getattr(course, "course_id", "")
+                                        or getattr(course, "id", "")),
+                                name=(getattr(course, "label", "")
+                                      or getattr(course, "name", "")
+                                      or "?"),
+                                raw=course)
                 if deep:
                     try:
                         cells = c.cells_from_study_list(course)

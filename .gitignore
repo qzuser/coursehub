@@ -1,4 +1,4 @@
-﻿state/
+state/
 logs/
 __pycache__/
 *.pyc
@@ -6,3 +6,10 @@ __pycache__/
 dist/
 build/
 *.spec
+chaoxing.log
+chaoxing_cookies.txt
+session.json
+cookies*.txt
+
+# 上游 loguru 的日志（含 cookie 片段）
+chaoxing.log

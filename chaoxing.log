@@ -1,1 +1,0 @@
-2026-11-24 13:33:50.128 | WARNING  | app.backend.platforms.chaoxing.api.cxsecret_font:<module>:107 - 初始化字体哈希数据失败 - 加载字体映射表失败: D:\Docker\git clone\mooc-hub\resource/font_map_table.json - [Errno 2] No such file or directory: 'D:\\Docker\\git clone\\mooc-hub\\resource/font_map_table.json'

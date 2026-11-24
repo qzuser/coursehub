@@ -36,20 +36,44 @@ class ChaoxingService(PlatformService):
         pwd = _secret(cfg, "chaoxing", "password", getattr(st, "cx_password", "") or "")
         return user.strip(), pwd.strip()
 
+    # ---------------------------------------------------------- cookie
+
+    def _cookie_file(self):
+        """学习通的 cookie 文件位置
+
+        api/config.py 里 GlobalConst.COOKIES_PATH 是相对路径 "cookies.txt"，
+        相对当前工作目录 —— 打包后 cwd 不可控，所以启动时改指 state/ 下。
+        """
+        from ..config import STATE_DIR
+
+        return STATE_DIR / "chaoxing_cookies.txt"
+
+    def _bind_cookie_path(self) -> None:
+        from .chaoxing.api.config import GlobalConst
+
+        GlobalConst.COOKIES_PATH = str(self._cookie_file())
+
     def logged_in(self) -> bool:
+        if self._cookie_file().exists():
+            return True
         user, pwd = self._account()
         return bool(user and pwd)
 
     def _client(self, log: bool = True):
-        from .platforms.chaoxing.api.base import Account, Chaoxing
+        from .chaoxing.api.base import Account, Chaoxing
 
+        self._bind_cookie_path()
         user, pwd = self._account()
-        if not (user and pwd):
-            raise NotLoggedIn("学习通还没填账号密码（设置页 → 学习通）")
+        has_cookie = self._cookie_file().exists()
 
-        cx = Chaoxing(Account(user, pwd))
+        if not (has_cookie or (user and pwd)):
+            raise NotLoggedIn("学习通还没登录（设置页填账号密码，或放 state/chaoxing_cookies.txt）")
+
+        account = Account(user, pwd) if (user and pwd) else None
+        cx = Chaoxing(account)
         try:
-            result = cx.login()
+            # 有 cookie 先试 cookie（不用密码、也不会触发登录风控）
+            result = cx.login(login_with_cookies=has_cookie)
         except Exception as exc:  # noqa: BLE001
             raise NotLoggedIn(f"学习通登录出错：{type(exc).__name__}: {exc}") from exc
         if not result or not result.get("status"):

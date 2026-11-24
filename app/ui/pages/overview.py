@@ -22,7 +22,7 @@ class OverviewPage(Page):
         # ---- 四个统计卡 ----
         stats = tk.Frame(wrap, bg=T.BG)
         stats.pack(fill="x")
-        self.card_accounts = StatCard(stats, "已登录账号", "0 / 2")
+        self.card_accounts = StatCard(stats, "已登录账号", "0 / 3")
         self.card_pending = StatCard(stats, "待刷内容", "—", T.WARN)
         self.card_done = StatCard(stats, "今日完成", "0", T.OK)
         self.card_risk = StatCard(stats, "风控状态", "正常", T.OK)
@@ -46,6 +46,8 @@ class OverviewPage(Page):
         self.row_zhs.pack(fill="x", pady=(0, 14))
         self.row_icve = ProgressRow(left.body, "智慧职教")
         self.row_icve.pack(fill="x", pady=(0, 14))
+        self.row_cx = ProgressRow(left.body, "学习通")
+        self.row_cx.pack(fill="x", pady=(0, 14))
         self.row_total = ProgressRow(left.body, "合计")
         self.row_total.pack(fill="x")
 
@@ -69,4 +71,4 @@ class OverviewPage(Page):
         self.task_list.configure(state="disabled")
 
     def on_show(self) -> None:
-        self.app.set_hint("智慧树 + 智慧职教")
+        self.app.set_hint("智慧树 + 智慧职教 + 学习通")

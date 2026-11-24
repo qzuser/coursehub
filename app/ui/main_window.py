@@ -33,7 +33,7 @@ class Page(tk.Frame):
 class MainWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("MOOC 中枢 · 智慧树 + 智慧职教")
+        self.title("MOOC 中枢 · 智慧树 + 智慧职教 + 学习通")
         self.geometry("1160x740")
         self.minsize(920, 620)
         T.apply(self)
