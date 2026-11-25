@@ -409,6 +409,22 @@ def main() -> int:
         check("扫一扫" in acc.hint.cget("text"), "给了扫码提示")
         check(getattr(acc, "_photo", None) is not None, "留了 PhotoImage 引用（防 GC）")
 
+    # ---------- 16. 三平台作业 ----------
+    print("\n16) 作业：三个平台都有入口")
+    from app.backend import tools as TL
+
+    for fn in ("_hw_zhs", "_hw_icve", "_hw_chaoxing", "homework_status"):
+        check(hasattr(TL, fn), f"有 {fn}()")
+    import inspect
+
+    sig = inspect.signature(TL.homework_status)
+    check("platform" in sig.parameters, "homework_status 支持按平台筛")
+    check(sig.parameters["platform"].default == "", "默认扫全部三个")
+
+    # 未登录的智慧树要给出明确提示而不是报错
+    got = TL.homework_status(lambda lv, m: None, platform="zhs")
+    check(isinstance(got, list), "未登录时返回列表（不炸）")
+
     print("\n11) 设置页值")
     sp = app._pages["settings"]
     sp.reload()

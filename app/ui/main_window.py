@@ -134,6 +134,25 @@ class MainWindow(tk.Tk):
         self.page_title.configure(text=self._pages[key].title)
         self.sidebar.select(key)
 
+    def on_login_changed(self, platform: str = "") -> None:
+        """某个平台刚登录成功 / 登录态变了
+
+        课程页那边 on_show() 只在「还没有数据」时才 refresh，
+        所以登录完必须主动踢一脚，否则切过去还是空表。
+        """
+        name = {"zhs": "智慧树", "icve": "智慧职教", "chaoxing": "学习通"}.get(
+            platform, platform or "账号")
+        self.log("ok", f"{name} 登录态变了，重新拉课程列表")
+        cp = self._pages.get("courses")
+        if cp is not None:
+            cp._rows.clear()
+            cp._checked.clear()
+            try:
+                cp.tree.delete(*cp.tree.get_children())
+            except Exception:  # noqa: BLE001,S110
+                pass
+            cp.refresh()
+
     def on_profile_changed(self) -> None:
         """换了账号：所有页面的数据都失效了，重新读一遍"""
         from ..backend.profiles import current

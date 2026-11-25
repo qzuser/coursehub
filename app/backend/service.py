@@ -151,7 +151,8 @@ class ZhsService(PlatformService):
             pct = min(100.0, seen["n"] / total_hint * 100.0)
             on_progress(name[:28], pct, detail[:60])
 
-        run_courses(st, cookies, selected, jobs=st.jobs, on_task=on_task)
+        run_courses(st, cookies, selected, jobs=st.jobs_for(self.key),
+                    on_task=on_task)
         on_progress("完成", 100.0, f"共处理 {seen['n']} 个任务")
 
     def courses(self, deep: bool = False) -> list[CourseRow]:
@@ -279,7 +280,8 @@ class IcveService(PlatformService):
                 on_progress("没有可刷课件", 0.0, "")
                 return
             on_progress("开始刷", 0.0, f"{len(cells)} 个课件")
-            summary = run_cells(st, c.token, c.sso_token, cells, jobs=st.jobs)
+            summary = run_cells(st, c.token, c.sso_token, cells,
+                                jobs=st.jobs_for(self.key))
             try:
                 print_summary(summary)
             except Exception:  # noqa: BLE001,S110

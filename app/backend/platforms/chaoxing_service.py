@@ -126,9 +126,10 @@ class ChaoxingService(PlatformService):
         cx = self._client()
         from .platforms.chaoxing.main import process_course
 
+        _st = self._settings()
         cfg = {
-            "speed": float(getattr(self._settings(), "speed", 1.0) or 1.0),
-            "jobs": int(getattr(self._settings(), "jobs", 1) or 1),
+            "speed": _st.speed_for(self.key),
+            "jobs": _st.jobs_for(self.key),
             "notopen_action": "retry",
         }
         total = max(len(rows), 1)

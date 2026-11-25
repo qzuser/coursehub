@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+from typing import Any
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +40,15 @@ DEFAULTS = {
         "night_to": "6",
         "max_per_day": "0",
         "device_tag": "zhs",
+    },
+    "plats": {
+        # 每个平台各自的参数；留空表示跟随 [common]
+        "zhs_speed": "",
+        "zhs_jobs": "",
+        "icve_speed": "",
+        "icve_jobs": "",
+        "chaoxing_speed": "",
+        "chaoxing_jobs": "",
     },
     "question_bank": {
         "enabled": "false",
@@ -91,6 +101,10 @@ class AppSettings:
     max_per_day: int = 0                # 每天最多刷几条（0 = 不限）
     device_tag: str = "zhs"            # 上报里的设备标识；实测只有 zhs 能被平台解出来
 
+    # [plats] 分平台参数：平台名 → 值；没有该键就回落到 [common]
+    plat_speed: dict[str, float] = field(default_factory=dict)
+    plat_jobs: dict[str, int] = field(default_factory=dict)
+
     # [question_bank] 第三方题库（命中就直接提交，不用 LLM）
     qb_enabled: bool = False
     qb_token: str = ""
@@ -125,6 +139,23 @@ class AppSettings:
         return self.state_dir / "qrcode.png"
 
     # ------------------------------------------------------------ 校验
+    # ------------------------------------------------------------ 分平台取值
+
+    def speed_for(self, platform: str) -> float:
+        """这个平台该用多少倍速；没单独配就用 [common] 的"""
+        return self.plat_speed.get(platform) or self.speed
+
+    def jobs_for(self, platform: str) -> int:
+        """这个平台该开几线程；没单独配就用 [common] 的"""
+        return self.plat_jobs.get(platform) or self.jobs
+
+    def set_platform(self, platform: str, speed: float | None = None,
+                     jobs: int | None = None) -> None:
+        if speed is not None:
+            self.plat_speed[platform] = max(0.1, min(100.0, float(speed)))
+        if jobs is not None:
+            self.plat_jobs[platform] = max(1, min(32, int(jobs)))
+
     def normalize(self) -> None:
         self.jobs = max(1, min(32, int(self.jobs)))
         # 上限放到 8.0：知到的 speed 是「1 秒真实时间推进几秒视频」，
@@ -142,6 +173,27 @@ class AppSettings:
         self.max_per_day = max(0, int(self.max_per_day))
         self.homework_max_submit = max(0, int(self.homework_max_submit))
         self.ai_video_threshold = max(1, min(100, int(self.ai_video_threshold)))
+
+
+def _plats(parser: Any, kind: str, cast) -> dict:
+    """从 [plats] 段解析 `<平台>_<kind>`；空值跳过（表示跟随 common）"""
+    out: dict = {}
+    if not parser.has_section("plats"):
+        return out
+    for key, raw in parser["plats"].items():
+        key = key.strip().lower()
+        suffix = "_" + kind
+        if not key.endswith(suffix):
+            continue
+        val = (raw or "").strip()
+        if not val:
+            continue
+        platform = key[: -len(suffix)]
+        try:
+            out[platform] = cast(val)
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def _secret(cfg_path: Path, section: str, key: str, fallback: str = "") -> str:
@@ -230,6 +282,8 @@ def load(path: str | Path, project_dir: Path | None = None) -> AppSettings:
         max_per_day=int(parser["stealth"].get("max_per_day", "0") or 0),
         device_tag=(parser["stealth"].get("device_tag", "zhs") or "zhs").strip(),
         # 题库：开关和 token 都允许放在 state/secrets.ini（config.ini 是要提交的，不放凭据）
+        plat_speed=_plats(parser, "speed", float),
+        plat_jobs=_plats(parser, "jobs", int),
         qb_enabled=_b(_secret(cfg_path, "question_bank", "enabled",
                               parser["question_bank"].get("enabled", "false"))),
         qb_token=_secret(cfg_path, "question_bank", "token",

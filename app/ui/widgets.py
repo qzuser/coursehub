@@ -69,7 +69,15 @@ class RoundButton(tk.Canvas):
         font = T.FONT_UI
         probe = tkfont.Font(family=font[0], size=font[1])
         tw = probe.measure(text) if text else 0
-        w = width if width is not None else tw + padx * 2
+
+        # width 按 ttk.Button 的语义 =「字符数」，不是像素！
+        # 之前当成像素用，工具页传 width=14 就变成 14px 宽，
+        # 65px 的文字直接被裁掉——表现就是按钮上的字看不见/重叠。
+        if width is not None:
+            per_char = probe.measure("0")          # 半角字符宽 ≈ 8px
+            w = max(int(width) * per_char + padx * 2, tw + padx * 2)
+        else:
+            w = tw + padx * 2
 
         super().__init__(master, width=w, height=height, bg=bg_parent,
                          highlightthickness=0, bd=0, cursor="hand2")

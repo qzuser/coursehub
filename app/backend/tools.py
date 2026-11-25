@@ -183,7 +183,7 @@ def _bank_status() -> bool:
 # ---------------------------------------------------------------- 作业进度
 
 
-def homework_status(log: LogFn, course_index: int = 0) -> list[dict]:
+def _hw_zhs(log: LogFn, course_index: int = 0) -> list[dict]:
     """扫一遍作业，把每份的状态和得分列出来（只读，不改任何东西）
 
     状态码是平台给的：1=未提交  4=已提交（还能重做）  5=已重置（可重做）
@@ -236,6 +236,141 @@ def homework_status(log: LogFn, course_index: int = 0) -> list[dict]:
             log(lvl, f"    [{label:<4}] {score_txt:>9}  {name[:34]}")
             out.append({"course": entry.label, "name": name, "state": state,
                         "score": score, "total": total})
+    return out
+
+
+# ---------------------------------------------------------------- 作业：另外两个平台
+
+
+def _hw_icve(log: LogFn, course_index: int = 0) -> list[dict]:
+    """智慧职教：作业/测验混在课件列表里（Cell.skippable 非空就是），只能看不能做
+
+    上游把这几种当 skippable 直接跳过——它没有答题接口，
+    所以我们只能把「有哪些作业、做完没有」列出来。
+    """
+    from .platforms.icve.mooc import MoocClient
+    from .platforms.icve import config as icve_config
+    from .config import config_path
+
+    st = icve_config.load(config_path())
+    if not (st.token or st.sso_token):
+        log("warn", "智慧职教还没登录")
+        return []
+    c = MoocClient(st.sso_token, getattr(st, "cookie", ""))
+    if not c.login():
+        log("warn", f"智慧职教登录失效：{getattr(c, 'last_error', '')[:80]}")
+        return []
+
+    out: list[dict] = []
+    try:
+        courses = c.my_courses()
+        if course_index > 0:
+            courses = [courses[min(course_index, len(courses)) - 1]]
+        for course in courses:
+            try:
+                cells = c.cells_from_study_list(course)
+            except Exception as exc:  # noqa: BLE001
+                log("err", f"  {getattr(course, 'name', '?')}：读课件失败 {type(exc).__name__}")
+                continue
+            # mooc.Cell 没有 skippable 字段（那是 client.Cell 的），
+            # 这里按 file_type 认作业/测验/考试这类
+            WORK_TYPES = {"作业", "测验", "考试", "讨论", "课堂活动", "签到",
+                          "homework", "exam", "quiz", "topic", "discussion"}
+            works = [x for x in cells
+                     if (x.file_type or "").strip() in WORK_TYPES]
+            if not works:
+                log("dim", f"  {course.label}：没有作业/测验")
+                continue
+            done = sum(1 for x in works if x.done)
+            log("ok", f"  {course.label}：{len(works)} 个作业类，完成 {done} 个")
+            for x in works:
+                pct = getattr(x, "speed", 0.0)
+                lvl = "ok" if pct >= 100 else "dim"
+                kind = x.file_type or "作业"
+                log(lvl, f"    [{kind:<4}] {pct:>5.0f}%  {x.label[:34]}")
+                out.append({"course": course.label, "name": x.label,
+                            "state": 4 if pct >= 100 else 1,
+                            "score": f"{pct:.0f}%", "total": "100%"})
+    finally:
+        try:
+            c.close()
+        except Exception:  # noqa: BLE001,S110
+            pass
+    return out
+
+
+def _hw_chaoxing(log: LogFn, course_index: int = 0) -> list[dict]:
+    """学习通：章节里的 workid 任务点就是章节测验
+
+    能不能「做」取决于有没有配题库——上游 study_work() 一旦发现
+    self.tiku 不可用就直接返回 SUCCESS（等于不做）。这里只负责把
+    有哪些测验、做没做列清楚。
+    """
+    from .service import make
+
+    svc = make("chaoxing", lambda lv, m: None)
+    try:
+        rows = svc.courses(deep=False)
+    except Exception as exc:  # noqa: BLE001
+        log("warn", f"学习通：{type(exc).__name__}: {str(exc)[:90]}")
+        return []
+    if not rows:
+        log("warn", "学习通没有课程")
+        return []
+    if course_index > 0:
+        rows = [rows[min(course_index, len(rows)) - 1]]
+
+    cx = svc._client(log=False)
+    out: list[dict] = []
+    for r in rows:
+        raw = r.raw or {}
+        try:
+            pts = (cx.get_course_point(raw["courseId"], raw["clazzId"], raw["cpi"]) or {})
+        except Exception as exc:  # noqa: BLE001
+            log("err", f"  {r.name[:20]}：读章节失败 {type(exc).__name__}")
+            continue
+        points = pts.get("points") or []
+        works: list[str] = []
+        seen: set[str] = set()          # 一个章节里常挂好几个 workid，只算一个
+        for point in points:
+            if point.get("has_finished"):
+                continue
+            pkey = str(point.get("id") or point.get("title") or "")
+            if pkey in seen:
+                continue
+            try:
+                jobs, _info = cx.get_job_list(raw, point)
+            except Exception:  # noqa: BLE001,S110
+                continue
+            if any(job.get("type") == "workid" for job in (jobs or [])):
+                seen.add(pkey)
+                works.append(f"{point.get('title', '?')[:22]}")
+        if not works:
+            log("dim", f"  {r.name[:22]}：没有待做的章节测验")
+            continue
+        log("warn", f"  {r.name[:22]}：{len(works)} 个章节测验没做")
+        for name in works:
+            log("dim", f"    [待做] {name}")
+            out.append({"course": r.name, "name": name, "state": 1,
+                        "score": None, "total": "?"})
+    return out
+
+
+def homework_status(log: LogFn, course_index: int = 0,
+                    platform: str = "") -> list[dict]:
+    """三个平台的作业进度一起看；platform 留空 = 全扫"""
+    targets = [platform] if platform else ["zhs", "icve", "chaoxing"]
+    label = {"zhs": "智慧树", "icve": "智慧职教", "chaoxing": "学习通"}
+    out: list[dict] = []
+    for plat in targets:
+        fn = {"zhs": _hw_zhs, "icve": _hw_icve, "chaoxing": _hw_chaoxing}.get(plat)
+        if fn is None:
+            continue
+        log("info", f"=== {label.get(plat, plat)} ===")
+        try:
+            out.extend(fn(log, course_index))
+        except Exception as exc:  # noqa: BLE001
+            log("err", f"{label.get(plat, plat)} 扫描失败：{type(exc).__name__}: {str(exc)[:110]}")
     return out
 
 

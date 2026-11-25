@@ -121,6 +121,16 @@ threshold = 100
 max_submit = 2
 require_all = true
 
+[plats]
+; 分平台参数（留空 = 跟随 [common]）
+; 智慧树怕并发不怕倍速，学习通反过来，所以这里分开配
+zhs_speed = 2.0
+zhs_jobs = 1
+icve_speed = 1.0
+icve_jobs = 3
+chaoxing_speed = 1.0
+chaoxing_jobs = 4
+
 [chaoxing]
 ; 学习通账号（密码请放 state/secrets.ini，不要写在这里）
 username =
@@ -177,6 +187,12 @@ def save_settings(settings: Any) -> Path:
         ("question_bank", "enabled"): "true" if settings.qb_enabled else "false",
         ("question_bank", "url"): settings.qb_url,
     }
+    # 分平台参数：每项都写，空字符串表示「跟随 [common]」
+    for plat in ("zhs", "icve", "chaoxing"):
+        sp = settings.plat_speed.get(plat)
+        jb = settings.plat_jobs.get(plat)
+        values[("plats", f"{plat}_speed")] = f"{sp:g}" if sp else ""
+        values[("plats", f"{plat}_jobs")] = str(jb) if jb else ""
 
     if not cfg.exists():
         cfg.write_text("[common]\n\n[question_bank]\n\n[homework]\n", encoding="utf-8")

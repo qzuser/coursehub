@@ -243,6 +243,7 @@ class AccountRow(tk.Frame):
         except Exception as exc:  # noqa: BLE001
             self.icve_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.WARN)
         self._apply(True, "已登录")
+        self.page.app.on_login_changed(self.platform)
 
     # ---- 学习通：账号密码 ----
 
@@ -309,6 +310,7 @@ class AccountRow(tk.Frame):
         self._apply(okc, "已登录" if okc else "登录失败")
         if okc:
             self.panel.pack_forget()
+            self.page.app.on_login_changed(self.platform)
 
     # ---- 收尾 ----
 
@@ -319,6 +321,8 @@ class AccountRow(tk.Frame):
             for w in self.panel.winfo_children():
                 w.pack_forget()
             self.panel.pack_forget()
+            # 登录成功 = 课程列表要重拉，否则切到课程页还是「未登录」那两行
+            self.page.app.on_login_changed(self.platform)
 
 
 class SettingsPage(Page):
@@ -380,8 +384,34 @@ class SettingsPage(Page):
         tk.Label(c1.body, text="刷课参数", bg=T.CARD, fg=T.TEXT,
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
-        self.f_speed = Field(c1.body, "倍速", "0.1 ~ 100（1 秒真实时间推进几秒视频）")
-        self.f_jobs = Field(c1.body, "线程数", "按平台调，见上面那张表")
+        # 默认值（[common]）：平台没单独配就用这两个
+        self.f_speed = Field(c1.body, "默认倍速", "0.1 ~ 100（1 秒真实时间推进几秒视频）")
+        self.f_jobs = Field(c1.body, "默认线程", "平台没单独配时用这个")
+
+        tk.Frame(c1.body, bg=T.LINE, height=1).pack(fill="x", pady=(12, 10))
+        tk.Label(c1.body, text="分平台（留空 = 用上面的默认值）", bg=T.CARD,
+                 fg=T.TEXT_DIM, font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(0, 6))
+
+        grid = tk.Frame(c1.body, bg=T.CARD)
+        grid.pack(fill="x")
+        for col, head in enumerate(("平台", "倍速", "线程")):
+            tk.Label(grid, text=head, bg=T.CARD, fg=T.TEXT_FAINT,
+                     font=T.FONT_TINY, anchor="w").grid(
+                row=0, column=col, sticky="w", padx=(0, 16), pady=(0, 4))
+
+        self.plat_vars: dict[str, dict[str, tk.StringVar]] = {}
+        for row, (key, label) in enumerate(
+                (("zhs", "智慧树"), ("icve", "智慧职教"), ("chaoxing", "学习通")), start=1):
+            tk.Label(grid, text=label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+                     anchor="w", width=10).grid(row=row, column=0, sticky="w", pady=2)
+            sp_var, jb_var = tk.StringVar(), tk.StringVar()
+            ttk.Entry(grid, textvariable=sp_var, width=10).grid(
+                row=row, column=1, sticky="w", padx=(0, 16), pady=2)
+            ttk.Entry(grid, textvariable=jb_var, width=10).grid(
+                row=row, column=2, sticky="w", pady=2)
+            self.plat_vars[key] = {"speed": sp_var, "jobs": jb_var}
+
+        tk.Frame(c1.body, bg=T.LINE, height=1).pack(fill="x", pady=(12, 10))
         self.f_threshold = Field(c1.body, "完成阈值", "0.91 = 播到 91% 就算完成")
         self.f_rest = Field(c1.body, "每几条休息", "0 = 不休息")
 
@@ -396,6 +426,14 @@ class SettingsPage(Page):
         self.f_qb_url = Field(c2.body, "题库地址", "", 42)
         self.f_require_all = Field(c2.body, "全覆盖才交",
                                    "true = 有任何一题没答案就整份不提交")
+
+        qb_bar = tk.Frame(c2.body, bg=T.CARD)
+        qb_bar.pack(fill="x", pady=(10, 0))
+        RoundButton(qb_bar, text="只保存 token", kind="ghost", height=28,
+                    command=self.save_qb_token).pack(side="left")
+        self.qb_hint = tk.Label(qb_bar, text="存到 state/secrets.ini，不进 git",
+                                bg=T.CARD, fg=T.TEXT_FAINT, font=T.FONT_TINY)
+        self.qb_hint.pack(side="left", padx=(10, 0))
 
         # ---- 账号 ----
         c3 = Card(wrap)
@@ -460,6 +498,11 @@ class SettingsPage(Page):
             self.f_jobs.set(st.jobs)
             self.f_threshold.set(st.threshold)
             self.f_rest.set(st.rest_every)
+            for key, vs in self.plat_vars.items():
+                sp = st.plat_speed.get(key)
+                jb = st.plat_jobs.get(key)
+                vs["speed"].set(f"{sp:g}" if sp else "")
+                vs["jobs"].set(str(jb) if jb else "")
             self.f_qb_token.set(st.qb_token or "")
             self.f_qb_url.set(st.qb_url)
             self.f_require_all.set("true" if st.homework_require_all else "false")
@@ -469,6 +512,27 @@ class SettingsPage(Page):
             self.app.set_status("设置已读取")
         except Exception as exc:  # noqa: BLE001
             self.app.log("err", f"读设置失败：{type(exc).__name__}: {exc}")
+
+    def save_qb_token(self) -> None:
+        """只保存题库 token（不动别的设置）"""
+        token = self.f_qb_token.get().strip()
+        if not token:
+            self.qb_hint.configure(text="token 是空的", fg=T.WARN)
+            return
+        try:
+            from ...backend.config import (config_path, load_settings, save_secret,
+                                           save_settings)
+
+            st = load_settings()
+            path = save_secret(config_path(), "question_bank", "token", token)
+            # 顺手把 enabled 打开，不然光有 token 也不查
+            if not st.qb_enabled:
+                st.qb_enabled = True
+                save_settings(st)
+            self.qb_hint.configure(text=f"已保存到 {path.name}", fg=T.OK)
+            self.app.log("ok", f"题库 token 已保存（{len(token)} 字符）")
+        except Exception as exc:  # noqa: BLE001
+            self.qb_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.ERR)
 
     def save(self) -> None:
         try:
@@ -482,6 +546,18 @@ class SettingsPage(Page):
             st.qb_url = self.f_qb_url.get() or "https://tk.enncy.cn/query"
             st.homework_require_all = self.f_require_all.get().lower() in (
                 "1", "true", "yes", "on")
+            # 分平台：留空就清掉，表示跟默认值走
+            st.plat_speed.clear()
+            st.plat_jobs.clear()
+            for key, vs in self.plat_vars.items():
+                sp = vs["speed"].get().strip()
+                jb = vs["jobs"].get().strip()
+                try:
+                    st.set_platform(key,
+                                    speed=float(sp) if sp else None,
+                                    jobs=int(jb) if jb else None)
+                except ValueError:
+                    self.app.log("warn", f"{key} 的倍速/线程填的不是数字，已跳过")
             st.normalize()
             save_settings(st)
             token = self.f_qb_token.get()
