@@ -23,8 +23,6 @@ from .client import Cell, Client, Course
 from .config import Settings
 from .console import (
     clear_status,
-    dashboard,
-    err,
     info,
     ok,
     progress_count,

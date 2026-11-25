@@ -198,7 +198,7 @@ class MoocClient:
         # 1) 门户票（实测会限流：ReadTimeout / 502，退避重试 3 次）
         d: dict = {}
         last_exc: Exception | None = None
-        for attempt, wait in enumerate((0, 5, 12)):
+        for _attempt, wait in enumerate((0, 5, 12)):
             if wait:
                 time.sleep(wait)
             try:

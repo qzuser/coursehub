@@ -63,10 +63,9 @@ def _pump_tools(app, page, seconds: float) -> None:
 
 
 def main() -> int:
-    import tkinter as tk
 
     print("=" * 62)
-    print("  mooc-hub 界面自检")
+    print("  CourseHub 界面自检")
     print("=" * 62)
 
     # ---------- 1. 主题 ----------
@@ -349,7 +348,7 @@ def main() -> int:
         check(mh <= uh, f"最小高度塞得进可用区（{mh} <= {uh}）")
 
     # ScrollFrame：设置页内容比窗口高时必须能滚
-    from app.ui.widgets import RoundButton, ScrollFrame
+    from app.ui.widgets import ScrollFrame
 
     def _find_scroll(w):
         for c in w.winfo_children():

@@ -132,7 +132,7 @@ def doctor(log: LogFn) -> None:
     """依赖 / 配置文件 / 两个平台登录态"""
     import sys
 
-    from .config import ROOT, config_path, global_log_dir, log_dir, state_dir
+    from .config import ROOT, config_path, log_dir, state_dir
     from .service import SERVICES, NotLoggedIn
 
     log("info", f"Python      : {sys.version.split()[0]}")
@@ -149,7 +149,7 @@ def doctor(log: LogFn) -> None:
         except Exception as exc:  # noqa: BLE001
             log("err", f"{mod:<10} 导入失败：{type(exc).__name__}")
 
-    for key, svc_cls in SERVICES.items():
+    for _key, svc_cls in SERVICES.items():
         svc = svc_cls()
         try:
             logged = svc.logged_in()
@@ -161,7 +161,6 @@ def doctor(log: LogFn) -> None:
             log("err", f"{svc.label:<10} 检查失败：{type(exc).__name__}: {exc}")
 
     try:
-        from .service import make
 
         bank = _bank_status()
         log("ok" if bank else "warn", "题库        " + ("已配置" if bank else "没配 token"))
@@ -170,7 +169,6 @@ def doctor(log: LogFn) -> None:
 
 
 def _bank_status() -> bool:
-    from . import service
 
     st = _settings()
     return bool(getattr(st, "qb_enabled", False) and getattr(st, "qb_token", ""))

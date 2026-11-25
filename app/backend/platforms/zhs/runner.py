@@ -10,12 +10,12 @@
 from __future__ import annotations
 
 import queue
-import random
 import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from . import stealth
@@ -840,15 +840,9 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any]) -> N
     say()
     info(f"作业小结：达标 {total_ok}｜跳过 {total_skip}（题库没覆盖）｜失败 {total_fail}")
     if bank is not None:
-        info(bank_gate_stats(bank))
+        info(bank_first.stats_line(bank))    # 和 bank_first 共用一份实现
         bank.close()
     rule("=")
-
-
-def bank_gate_stats(bank: Any) -> str:
-    return (f"题库：命中 {getattr(bank, 'hits', 0)} 次，"
-            f"未命中 {getattr(bank, 'miss', 0)} 次，"
-            f"出错 {getattr(bank, 'errors', 0)} 次")
 
 
 def course_url(rac_id: str) -> str:
@@ -1075,12 +1069,14 @@ def run_daemon(
         )
         hb.start()
 
-        def on_task(outcome: Any) -> None:
+        # _ds 用默认参数绑住：ds 是外层 while 每轮重建的，闭包如果只按名字找，
+        # 等它下次被调用时 ds 可能已经指向下一轮的对象了（ruff B023 警告的正是这个）
+        def on_task(outcome: Any, _ds: dict = ds) -> None:
             """每刷完一条就把"还剩几条"更新掉，status 显示的数字才是实时的"""
             if getattr(outcome, "status", "") in ("ok", "skip"):
-                ds["pending"] = max(int(ds.get("pending", 0)) - 1, 0)
-            ds["last"] = getattr(getattr(outcome, "task", None), "name", "")
-            write_daemon_state(settings, **ds)
+                _ds["pending"] = max(int(_ds.get("pending", 0)) - 1, 0)
+            _ds["last"] = getattr(getattr(outcome, "task", None), "name", "")
+            write_daemon_state(settings, **_ds)
 
         try:
             rc = run_fn(settings, cookies, selected, jobs=jobs, on_task=on_task)

@@ -72,17 +72,3 @@ LIMITS: dict[str, Limit] = {
         speed_good=False,
     ),
 }
-
-
-def for_platform(key: str) -> Limit | None:
-    return LIMITS.get(key)
-
-
-def summary_line(key: str) -> str:
-    """一行摘要，给设置页显示用"""
-    lim = LIMITS.get(key)
-    if lim is None:
-        return ""
-    j = f"线程 {lim.jobs}" + ("" if lim.jobs_good else "（不能多开）")
-    s = f"倍速 {lim.speed}" + ("" if lim.speed_good else "（提了没用/有风险）")
-    return f"{j}　{s}"

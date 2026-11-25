@@ -85,13 +85,6 @@ def build_plan(worker: Any, item: Any, recruit_id: str, school_id: str,
     return True, plan, f"{len(questions)} 题全部命中题库"
 
 
-def prime(plan: dict[str, str]) -> None:
-    """把计划表交给做题 patch（之后不再请求题库）"""
-    from . import bank_first
-
-    bank_first.set_plan(plan)
-
-
 def install_return_guard() -> bool:
     """装一个兜底：如果答题时发现计划表里没有的题，也不许提交
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 import tkinter as tk
 
 from . import theme as T
-from .widgets import round_rect
 
 
 class ProfileSwitcher(tk.Frame):

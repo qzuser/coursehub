@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import configparser
 import sys
 from pathlib import Path
 from typing import Any
@@ -213,13 +212,3 @@ def save_secret(cfg_path: str | Path, section: str, key: str, value: str) -> Pat
     from .platforms.zhs.config import save_secret as _ss
 
     return _ss(cfg_path, section, key, value)
-
-
-def read_ini(path: str | Path | None = None) -> configparser.ConfigParser:
-    cp = configparser.ConfigParser(interpolation=None,
-                                   inline_comment_prefixes=(";", "#"))
-    cp.optionxform = str.lower  # type: ignore[assignment]
-    p = Path(path) if path else config_path()
-    if p.exists():
-        cp.read(p, encoding="utf-8")
-    return cp
