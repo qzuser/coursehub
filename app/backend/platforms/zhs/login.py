@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from loguru import logger
+
 from .config import AppSettings
 from .console import info, ok, say, warn
 from .session_factory import build_zhs_config, save_cookies
@@ -73,6 +75,67 @@ def login_qr(settings: AppSettings, terminal_qr: bool = False) -> list[dict[str,
 
     try:
         result = mgr.login_with_qr(on_qr, on_scanned, image_path=str(settings.qr_path))
+    except Exception as exc:  # LoginFailed 等
+        raise LoginError(str(exc)) from exc
+
+    if not result.success or not result.cookies:
+        raise LoginError("扫码登录未成功")
+
+    save_cookies(settings.cookies_path, result.cookies)
+    ok(f"登录成功，Cookie 已保存：{settings.cookies_path}")
+    return json.loads(settings.cookies_path.read_text(encoding="utf-8"))
+
+
+def login_qr_with_callback(
+    settings: AppSettings,
+    on_qr: Any = None,           # Callable[[bytes], None]：二维码 PNG 字节
+    on_scanned: Any = None,      # Callable[[], None]：手机上点了确认
+    terminal_qr: bool = False,
+) -> list[dict[str, Any]]:
+    """扫码登录，但把二维码通过回调交出去（给图形界面用）
+
+    `login_qr()` 自己内部定义了一个 on_qr，只往终端刷 ASCII 图和写文件，
+    界面拿不到图。这里把回调开放出来——界面传一个函数进来就能拿到 PNG 字节。
+    """
+    from zhs.login import LoginManager
+    from zhs.session import ZhsSession
+
+    cfg = build_zhs_config(settings)
+    cfg.save_cookies = False
+    cfg.qr.image_path = str(settings.qr_path)
+    settings.state_dir.mkdir(parents=True, exist_ok=True)
+
+    session = ZhsSession(cfg)
+    mgr = LoginManager(session, cfg)
+    shown = {"first": False}
+
+    def _on_qr(img_bytes: bytes) -> None:
+        if not shown["first"]:
+            shown["first"] = True
+            logger.info(f"二维码已生成：{len(img_bytes)} 字节")
+        if terminal_qr:
+            try:
+                from zhs.utils.display import show_qrcode_img
+
+                show_qrcode_img(img_bytes)
+            except Exception:  # noqa: BLE001,S110
+                pass
+        if on_qr is not None:
+            try:
+                on_qr(img_bytes)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"二维码回调出错：{type(exc).__name__}: {exc}")
+
+    def _on_scanned() -> None:
+        if on_scanned is not None:
+            try:
+                on_scanned()
+            except Exception:  # noqa: BLE001,S110
+                pass
+
+    try:
+        result = mgr.login_with_qr(_on_qr, _on_scanned,
+                                   image_path=str(settings.qr_path))
     except Exception as exc:  # LoginFailed 等
         raise LoginError(str(exc)) from exc
 

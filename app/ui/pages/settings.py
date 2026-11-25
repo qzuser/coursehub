@@ -116,6 +116,7 @@ class AccountRow(tk.Frame):
         self.state.configure(text="等待扫码", fg=T.ACCENT)
 
         def on_qr(img_bytes: bytes) -> None:
+            # 这个回调在后台登录线程里被调用，只能往队列丢
             self.page.ui(self._show_qr, img_bytes)
 
         def on_scanned() -> None:
@@ -125,9 +126,12 @@ class AccountRow(tk.Frame):
         def work() -> None:
             try:
                 from ...backend.config import load_settings
-                from ...backend.platforms.zhs.login import login_qr
+                from ...backend.platforms.zhs.login import login_qr_with_callback
 
-                login_qr(load_settings(), terminal_qr=False)
+                # 必须用带回调的版本：login_qr() 内部自己定义了 on_qr，
+                # 界面拿不到图（之前二维码显示不出来就是这个原因）
+                login_qr_with_callback(load_settings(), on_qr=on_qr,
+                                       on_scanned=on_scanned, terminal_qr=False)
                 self.page.ui(self._login_done, True, "扫码登录成功")
             except Exception as exc:  # noqa: BLE001
                 self.page.ui(self._login_done, False,
@@ -137,18 +141,41 @@ class AccountRow(tk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     def _show_qr(self, img_bytes: bytes) -> None:
+        """把 PNG 字节画到 Label 上
+
+        Tk 8.6 原生支持 PNG，但尺寸不能随意缩（subsample 只吃整数倍），
+        所以优先走 Pillow 缩放到固定边长；没装 Pillow 再退回 PhotoImage。
+        """
+        img = None
         try:
-            data = base64.b64encode(img_bytes).decode()
-            img = tk.PhotoImage(data=data)
-            # 太大的话缩一半（subsample 只支持整数倍）
-            if img.width() > 300:
-                img = img.subsample(2, 2)
-            self._photo = img
-            self.qr_label.configure(image=img)
-            self.hint.configure(text="用「智慧树 APP → 扫一扫」扫这个码\n"
-                                     "约 3 分钟过期，程序会自动换新码")
-        except Exception as exc:  # noqa: BLE001
-            self.hint.configure(text=f"二维码显示失败：{type(exc).__name__}")
+            # 动态导入：打包时 PyInstaller 看不到这条，就不会把 12 MB 的
+            # Pillow 塞进 exe。没有它就退回下面的 Tk 原生 PNG 分支。
+            import importlib
+
+            Image = importlib.import_module("PIL.Image")
+            ImageTk = importlib.import_module("PIL.ImageTk")
+            import io
+
+            im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            side = 232
+            # 二维码要锐利，用 NEAREST 而不是双三次
+            img = ImageTk.PhotoImage(im.resize((side, side), Image.NEAREST))
+        except Exception:  # noqa: BLE001
+            img = None
+
+        if img is None:
+            try:
+                img = tk.PhotoImage(data=base64.b64encode(img_bytes).decode())
+            except Exception as exc:  # noqa: BLE001
+                self.hint.configure(text=f"二维码解码失败：{type(exc).__name__}: {exc}",
+                                    fg=T.ERR)
+                return
+
+        self._photo = img                       # 必须留引用，否则被 GC 掉变空白
+        self.qr_label.configure(image=img, width=img.width(), height=img.height())
+        self.qr_label.image = img               # 双保险
+        self.hint.configure(text="用「智慧树 APP → 扫一扫」扫这个码\n"
+                                 "约 3 分钟过期，程序会自动换新码", fg=T.TEXT_DIM)
 
     # ---- 智慧职教：粘贴 token ----
 

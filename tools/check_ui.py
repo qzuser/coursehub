@@ -385,6 +385,29 @@ def main() -> int:
                  f"{app._screen[3] if hasattr(app, '_screen') else 800}")
     _pump(app, 1.2)
 
+    # ---------- 15. 智慧树二维码 ----------
+    print("\n15) 智慧树二维码显示")
+    acc = sp.acc_zhs
+    check(hasattr(acc, "_login_zhs"), "有扫码入口")
+    acc.open_login()                     # 真去要一张码（无害）
+    img_id = ""
+    for _ in range(40):                  # 最多等 20 秒
+        app.update()
+        import time as _t
+        _t.sleep(0.5)
+        try:
+            img_id = acc.qr_label.cget("image")
+        except Exception:  # noqa: BLE001
+            img_id = ""
+        if img_id:
+            break
+    check(bool(img_id), f"二维码画到 Label 上了（image={img_id or '空'}）")
+    if img_id:
+        w, h = acc.qr_label.winfo_width(), acc.qr_label.winfo_height()
+        check(w >= 100 and h >= 100, f"尺寸合理（{w}x{h}）")
+        check("扫一扫" in acc.hint.cget("text"), "给了扫码提示")
+        check(getattr(acc, "_photo", None) is not None, "留了 PhotoImage 引用（防 GC）")
+
     print("\n11) 设置页值")
     sp = app._pages["settings"]
     sp.reload()
