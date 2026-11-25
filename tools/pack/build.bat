@@ -1,11 +1,12 @@
 ﻿@echo off
 chcp 65001 >nul
 cd /d "%~dp0..\.."
-echo === 打包 mooc-hub ===
+echo === 打包 CourseHub ===
 "..\.venv-zhs\Scripts\python.exe" -m PyInstaller ^
   --noconfirm --clean --onefile ^
-  --name mooc-hub ^
+  --name CourseHub ^
   --paths . ^
+  --icon tools\pack\app.ico ^
   --collect-submodules app ^
   --collect-submodules zhs ^
   --collect-submodules httpx ^
@@ -17,4 +18,4 @@ echo === 打包 mooc-hub ===
 if errorlevel 1 pause
 echo.
 echo === 产物 ===
-dir dist\mooc-hub.exe
+dir dist\CourseHub.exe

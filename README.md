@@ -29,7 +29,7 @@
 **开发**：
 
 ```bat
-mooc-hub.bat
+CourseHub.bat
 ```
 
 或者：
@@ -61,7 +61,7 @@ zhs 里有不少动态 import，漏了就会在运行时报 `ModuleNotFoundError
 ## 结构
 
 ```
-mooc-hub/
+coursehub/
   app/
     __main__.py          入口
     main.py
