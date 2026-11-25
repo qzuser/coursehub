@@ -16,6 +16,12 @@ def _settings():
     return load_settings()
 
 
+def _zhs_config(settings: Any):
+    from .platforms.zhs.session_factory import build_zhs_config
+
+    return build_zhs_config(settings)
+
+
 def _zhs_courses(sess: Any) -> list[Any]:
     from .platforms.zhs.courses import list_courses
 
@@ -172,6 +178,65 @@ def _bank_status() -> bool:
 
     st = _settings()
     return bool(getattr(st, "qb_enabled", False) and getattr(st, "qb_token", ""))
+
+
+# ---------------------------------------------------------------- 作业进度
+
+
+def homework_status(log: LogFn, course_index: int = 0) -> list[dict]:
+    """扫一遍作业，把每份的状态和得分列出来（只读，不改任何东西）
+
+    状态码是平台给的：1=未提交  4=已提交（还能重做）  5=已重置（可重做）
+    未提交时 score 是 None。
+    """
+    from .platforms.zhs.session_factory import load_cookies, new_session
+
+    st = _settings()
+    cookies = load_cookies(st.cookies_path)
+    if not cookies:
+        log("warn", "智慧树还没登录 —— 到「设置」页扫码后再看")
+        return []
+
+    sess = new_session(st, cookies)
+    entries = _zhs_courses(sess)
+    if not entries:
+        log("warn", "没有知到课程")
+        return []
+    if course_index > 0:
+        entries = [entries[min(course_index, len(entries)) - 1]]
+
+    from zhs.zhidao.homework.scanner import HomeworkScanner
+
+    cfg = _zhs_config(st)
+    out: list[dict] = []
+    for entry in entries:
+        log("info", f"扫描 {entry.label} 的作业…")
+        try:
+            scanner = HomeworkScanner(sess, cfg)      # 构造里会做作业域 SSO
+            items = scanner.scan_homework(str(entry.recruit_id),
+                                          int(entry.course_id or 0))
+        except Exception as exc:  # noqa: BLE001
+            log("err", f"  {entry.label}：扫描失败 {type(exc).__name__}: {str(exc)[:110]}")
+            continue
+
+        if not items:
+            log("dim", "  没有作业")
+            continue
+
+        done = sum(1 for i in items if getattr(i, "state", 1) in (4, 5))
+        log("ok", f"  {entry.label}：{len(items)} 份，已做过 {done} 份")
+        for it in items:
+            state = getattr(it, "state", 1)
+            score = getattr(it, "score", None)
+            label = {1: "未提交", 4: "已提交", 5: "已重置"}.get(state, f"state={state}")
+            total = getattr(it, "total_score", "?")
+            name = getattr(it, "exam_name", "?")
+            score_txt = f"{score}/{total}" if score not in (None, "") else f"—/{total}"
+            lvl = "ok" if state in (4, 5) and score else ("warn" if state != 1 else "dim")
+            log(lvl, f"    [{label:<4}] {score_txt:>9}  {name[:34]}")
+            out.append({"course": entry.label, "name": name, "state": state,
+                        "score": score, "total": total})
+    return out
 
 
 # ---------------------------------------------------------------- 作业

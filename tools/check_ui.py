@@ -273,8 +273,9 @@ def main() -> int:
     print("\n12) 工具页")
     tp = app._pages["tools"]
     app.show("tools")
-    check(set(tp.buttons) == {"captcha", "probe", "doctor", "homework"},
-          f"四个动作按钮都在（{sorted(tp.buttons)}）")
+    expect = {"captcha", "probe", "doctor", "homework", "hw_status"}
+    check(set(tp.buttons) == expect,
+          f"五个动作按钮都在（{sorted(tp.buttons)}）")
     check(str(tp.buttons["doctor"].cget("state")) != "disabled", "按钮初始可用")
 
     # 跑「环境体检」——不需要登录，安全

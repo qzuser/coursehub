@@ -20,6 +20,7 @@ ACTIONS = [
     ("probe", "探测上报", "试播 45 秒，判断现在还会不会被验证码挡住。返回「能正常上报」才算干净。"),
     ("doctor", "环境体检", "依赖版本、配置文件位置、两个平台登录态、题库有没有配。"),
     ("homework", "做章节作业", "题库优先；[homework] require_all=true 时，有题没答案就整份不提交。"),
+    ("hw_status", "看作业进度", "只读：扫一遍作业，列出每份的状态（未提交/已提交/已重置）和得分。"),
 ]
 
 
@@ -171,6 +172,11 @@ class ToolsPage(Page):
                 TL.doctor(self._log)
             elif key == "homework":
                 TL.homework(self._log, course_index=idx)
+            elif key == "hw_status":
+                rows = TL.homework_status(self._log, course_index=idx)
+                if rows:
+                    done = sum(1 for r in rows if r["state"] in (4, 5))
+                    self._log("ok", f"合计 {len(rows)} 份作业，已做过 {done} 份")
         except Exception as exc:  # noqa: BLE001
             self._log("err", f"执行失败：{type(exc).__name__}: {exc}")
         finally:
