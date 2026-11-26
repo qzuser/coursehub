@@ -377,7 +377,7 @@ def homework_status(log: LogFn, course_index: int = 0,
 # ---------------------------------------------------------------- 作业
 
 
-def homework(log: LogFn, course_index: int = 0) -> None:
+def homework(log: LogFn, course_index: int = 0, on_progress: Any = None) -> None:
     """做章节作业（题库优先，require_all 时不全命中就不提交）"""
     from .platforms.zhs.session_factory import load_cookies, new_session
     from .platforms.zhs.runner import _run_homework
@@ -403,4 +403,4 @@ def homework(log: LogFn, course_index: int = 0) -> None:
         log("info", "需要重新扫码登录")
         return
 
-    _run_homework(st, sess, entries)
+    _run_homework(st, sess, entries, on_progress=on_progress)

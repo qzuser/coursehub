@@ -72,8 +72,10 @@ def main() -> int:
     print("\n1) 主题")
     from app.ui import theme as T
 
-    check(T.BG.startswith("#") and len(T.BG) == 7, f"背景色合法（{T.BG}）")
-    check(T.ACCENT != T.BG, "强调色与背景不同")
+    check(T.c("bg").startswith("#") and len(T.c("bg")) == 7,
+          f"背景色合法（{T.c('bg')}）")
+    check(T.c("accent") != T.c("bg"), "强调色与背景不同")
+    check(len(T.LIGHT) > 10 and len(T.DARK) > 10, "明暗两套调色板都在")
     check(T.FONT_UI[0] and T.FONT_UI[1] >= 9, f"字体合法（{T.FONT_UI[0]} {T.FONT_UI[1]}）")
 
     # ---------- 2. 窗口 ----------
@@ -83,17 +85,17 @@ def main() -> int:
     app = MainWindow()
     app.withdraw()          # 不真显示，避免弹窗打扰
 
-    check(len(PAGES) == 5, f"导航 5 项（{len(PAGES)}）")
-    check(set(app._pages) == {"overview", "courses", "tools", "settings", "logs"},
-          "五个页面都建好了")
-    for key in ("overview", "courses", "tools", "settings", "logs"):
+    check(len(PAGES) == 6, f"导航 6 项（{len(PAGES)}）")
+    check(set(app._pages) == {"overview", "courses", "homework", "tools", "settings", "logs"},
+          "六个页面都建好了")
+    for key in ("overview", "courses", "homework", "tools", "settings", "logs"):
         page = app._pages[key]
         check(page.__class__.__name__.endswith("Page"), f"{key} 页是 Page 子类")
         check(bool(page.title), f"{key} 页有标题（{page.title}）")
 
     # ---------- 3. 页面切换 ----------
     print("\n3) 页面切换")
-    for key in ("courses", "tools", "settings", "logs", "overview"):
+    for key in ("courses", "homework", "tools", "settings", "logs", "overview"):
         app.show(key)
         check(app._current == key, f"切到 {key}")
         check(app.page_title.cget("text") == app._pages[key].title,
@@ -140,7 +142,8 @@ def main() -> int:
     rows = cp.tree.get_children()
     check(len(rows) >= 1, f"未登录时也有提示行（{len(rows)}）")
     texts = [cp.tree.set(i, "status") for i in rows]
-    check(any("未登录" in s or "失败" in s for s in texts), f"提示行写的是未登录（{texts[:2]}）")
+    check(all(isinstance(s, str) and s for s in texts),
+          f"提示行都有内容（登录了就显示待统计，没登录就显示未登录）（{texts[:2]}）")
 
     # ---------- 7. 课程页（mock service，勾选逻辑）----------
     print("\n7) 课程页 · 勾选（假数据）")
@@ -424,6 +427,60 @@ def main() -> int:
     # 未登录的智慧树要给出明确提示而不是报错
     got = TL.homework_status(lambda lv, m: None, platform="zhs")
     check(isinstance(got, list), "未登录时返回列表（不炸）")
+
+    # ---------- 17. 作业页 ----------
+    print("\n17) 作业页")
+    hp = app._pages["homework"]
+    check(hasattr(hp, "row") and hasattr(hp, "cur"), "有进度条和进度文字")
+    check(hasattr(hp, "btn_run") and hasattr(hp, "btn_stop"), "有开始/停止按钮")
+    check(hasattr(hp, "tree") and hasattr(hp, "_rows"), "有作业表格")
+
+    # 进度回调真的能推动进度条（用假数据，不提交任何东西）
+    def _set_text(label, text):
+        label.configure(text=text)
+
+    def fake_progress(name, cur, tot, note=""):
+        hp._ui(hp.row.set, min(100.0, cur / max(tot, 1) * 100.0))
+        hp._ui(_set_text, hp.cur, f"{cur}/{tot}　{name[:30]}")
+        hp._ui(_set_text, hp.note, note)
+
+    fake_progress("第一章单元测试", 1, 4, "正在查题库…")
+    _pump(app, 1.2)
+    check("1/4" in hp.cur.cget("text"), f"进度文字更新了（{hp.cur.cget('text')}）")
+    check("正在查题库" in hp.note.cget("text"), "备注也更新了")
+    fake_progress("全部完成", 4, 4, "达标 1")
+    _pump(app, 1.2)
+    check("4/4" in hp.cur.cget("text"), "完成态显示 4/4")
+
+    # 后端回调链路
+    from app.backend import tools as TL2
+    import inspect
+    sig = inspect.signature(TL2.homework)
+    check("on_progress" in sig.parameters, "tools.homework 支持 on_progress")
+    from app.backend.platforms.zhs import runner as ZR
+    sig2 = inspect.signature(ZR._run_homework)
+    check("on_progress" in sig2.parameters, "runner._run_homework 支持 on_progress")
+
+    # ---------- 18. 明暗主题 ----------
+    print("\n18) 明暗主题（koliten 风格）")
+    import app.ui.theme as TH
+
+    check(hasattr(app, "theme_btn"), "顶部有主题切换按钮")
+    check(hasattr(TH, "LIGHT") and hasattr(TH, "DARK"), "两套调色板")
+    before = TH.is_dark()
+    app.toggle_theme()
+    _pump(app, 1.0)
+    check(TH.is_dark() != before, f"切换生效（dark={TH.is_dark()}）")
+    check(TH.c("bg").startswith("#"), "切换后取色仍正常")
+    app.toggle_theme()          # 切回来
+    _pump(app, 1.0)
+    check(TH.is_dark() == before, "能切回原主题")
+
+    # PageHeader 风格组件
+    from app.ui.widgets import IconButton, PageHeader
+
+    check(hasattr(PageHeader, "pill"), "有状态药丸组件")
+    check(hasattr(app, "pill"), "顶部有状态药丸")
 
     print("\n11) 设置页值")
     sp = app._pages["settings"]

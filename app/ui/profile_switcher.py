@@ -17,38 +17,38 @@ class ProfileSwitcher(tk.Frame):
     """
 
     def __init__(self, master: tk.Misc, app) -> None:
-        super().__init__(master, bg=T.BG)
+        super().__init__(master, bg=T.c("bg"))
         self.app = app
         self._menu: tk.Menu | None = None
 
-        box = tk.Frame(self, bg=T.CARD, highlightbackground=T.LINE,
+        box = tk.Frame(self, bg=T.c("surface"), highlightbackground=T.c("line"),
                        highlightthickness=1, cursor="hand2")
         box.pack()
 
         # 头像（用 Canvas 画个圆，里面放名字首字）
-        self.avatar = tk.Canvas(box, width=26, height=26, bg=T.CARD,
+        self.avatar = tk.Canvas(box, width=26, height=26, bg=T.c("surface"),
                                 highlightthickness=0, bd=0)
         self.avatar.pack(side="left", padx=(8, 0), pady=5)
         self._avatar_text = self.avatar.create_text(13, 13, text="?", fill="#fff",
                                                     font=(T.FAMILY, 10, "bold"))
 
-        info = tk.Frame(box, bg=T.CARD)
+        info = tk.Frame(box, bg=T.c("surface"))
         info.pack(side="left", padx=(8, 6), pady=4)
-        self.name = tk.Label(info, text="—", bg=T.CARD, fg=T.TEXT,
+        self.name = tk.Label(info, text="—", bg=T.c("surface"), fg=T.c("ink"),
                              font=T.FONT_SMALL, anchor="w")
         self.name.pack(anchor="w")
-        self.dots = tk.Label(info, text="", bg=T.CARD, fg=T.TEXT_FAINT,
+        self.dots = tk.Label(info, text="", bg=T.c("surface"), fg=T.c("ink_3"),
                              font=T.FONT_TINY, anchor="w")
         self.dots.pack(anchor="w")
 
-        self.caret = tk.Label(box, text="▾", bg=T.CARD, fg=T.TEXT_DIM,
+        self.caret = tk.Label(box, text="▾", bg=T.c("surface"), fg=T.c("ink_2"),
                               font=T.FONT_TINY)
         self.caret.pack(side="left", padx=(0, 8))
 
         for w in (box, info, self.name, self.dots, self.avatar, self.caret):
             w.bind("<Button-1>", self._open_menu)
-            w.bind("<Enter>", lambda _e: self._paint(T.CARD_HOVER))
-            w.bind("<Leave>", lambda _e: self._paint(T.CARD))
+            w.bind("<Enter>", lambda _e: self._paint(T.c("surface_2")))
+            w.bind("<Leave>", lambda _e: self._paint(T.c("surface")))
 
         self._box = box
         self.refresh()
@@ -68,7 +68,7 @@ class ProfileSwitcher(tk.Frame):
         name = prof.label
         self.name.configure(text=name if len(name) <= 12 else name[:11] + "…")
         self.avatar.delete("all")
-        self.avatar.create_oval(1, 1, 25, 25, fill=T.ACCENT, outline="")
+        self.avatar.create_oval(1, 1, 25, 25, fill=T.c("accent"), outline="")
         self.avatar.create_text(13, 13, text=(name[:1] or "?"), fill="#fff",
                                 font=(T.FAMILY, 10, "bold"))
         lg = has_login(prof.slug)
@@ -86,8 +86,8 @@ class ProfileSwitcher(tk.Frame):
             except Exception:  # noqa: BLE001,S110
                 pass
 
-        m = tk.Menu(self, tearoff=0, bg=T.CARD, fg=T.TEXT,
-                    activebackground=T.ACCENT_SOFT, activeforeground=T.ACCENT,
+        m = tk.Menu(self, tearoff=0, bg=T.c("surface"), fg=T.c("ink"),
+                    activebackground=T.c("accent_soft"), activeforeground=T.c("accent"),
                     borderwidth=0, font=T.FONT_SMALL,
                     activeborderwidth=0)
         cur = current().slug

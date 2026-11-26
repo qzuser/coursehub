@@ -114,10 +114,22 @@ def client_from_settings(settings: Any) -> BankClient | None:
     token = str(getattr(settings, "qb_token", "") or "").strip()
     if not token:
         return None
-    return BankClient(token, str(getattr(settings, "qb_url", "") or "https://tk.enncy.cn/query"))
+    cache = None
+    try:
+        from ...config import state_dir
+        cache = state_dir() / "question_bank.db"
+    except Exception:  # noqa: BLE001,S110
+        pass
+    return BankClient(token, str(getattr(settings, "qb_url", "") or "https://tk.enncy.cn/query"),
+                      cache_path=cache)
 
 
 def stats_line(client: BankClient | None) -> str:
     if client is None:
         return "题库未启用（config.ini 的 [question_bank] enabled/token）"
-    return f"题库命中 {client.hits} 次，未命中 {client.miss} 次，出错 {client.errors} 次"
+    total, found = client.cache_stats()
+    extra = ""
+    if client.cache_hits:
+        extra = f"（本地备份 {total} 题／有答案 {found}，省了 {client.cache_hits} 次查询）"
+    return (f"题库命中 {client.hits} 次，未命中 {client.miss} 次，"
+            f"出错 {client.errors} 次{extra}")

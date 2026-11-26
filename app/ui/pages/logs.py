@@ -15,12 +15,12 @@ class LogsPage(Page):
     def __init__(self, master: tk.Misc, app) -> None:
         super().__init__(master, app)
 
-        wrap = tk.Frame(self, bg=T.BG)
+        wrap = tk.Frame(self, bg=T.c("bg"))
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
-        bar = tk.Frame(wrap, bg=T.BG)
+        bar = tk.Frame(wrap, bg=T.c("bg"))
         bar.pack(fill="x", pady=(0, 10))
-        tk.Label(bar, text="实时输出", bg=T.BG, fg=T.TEXT, font=T.FONT_H2,
+        tk.Label(bar, text="实时输出", bg=T.c("bg"), fg=T.c("ink"), font=T.FONT_H2,
                  anchor="w").pack(side="left")
         RoundButton(bar, text="清空", kind="ghost",
                    command=self.clear).pack(side="right")

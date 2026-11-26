@@ -23,15 +23,15 @@ class Field:
 
     def __init__(self, master: tk.Misc, label: str, hint: str = "",
                  width: int = 22, show: str = "") -> None:
-        row = tk.Frame(master, bg=T.CARD)
+        row = tk.Frame(master, bg=T.c("surface"))
         row.pack(fill="x", pady=4)
-        tk.Label(row, text=label, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+        tk.Label(row, text=label, bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                  width=14, anchor="w").pack(side="left")
         self.var = tk.StringVar()
         self.entry = ttk.Entry(row, textvariable=self.var, width=width, show=show)
         self.entry.pack(side="left")
         if hint:
-            tk.Label(row, text=hint, bg=T.CARD, fg=T.TEXT_DIM,
+            tk.Label(row, text=hint, bg=T.c("surface"), fg=T.c("ink_2"),
                      font=T.FONT_SMALL, anchor="w").pack(side="left", padx=(10, 0))
 
     def get(self) -> str:
@@ -46,15 +46,15 @@ class AccountRow(tk.Frame):
 
     def __init__(self, master: tk.Misc, page: "SettingsPage", platform: str,
                  label: str) -> None:
-        super().__init__(master, bg=T.CARD)
+        super().__init__(master, bg=T.c("surface"))
         self.page = page
         self.platform = platform
 
-        head = tk.Frame(self, bg=T.CARD)
+        head = tk.Frame(self, bg=T.c("surface"))
         head.pack(fill="x", pady=4)
-        tk.Label(head, text=label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+        tk.Label(head, text=label, bg=T.c("surface"), fg=T.c("ink"), font=T.FONT_UI,
                  width=14, anchor="w").pack(side="left")
-        self.state = tk.Label(head, text="未登录", bg=T.CARD, fg=T.TEXT_DIM,
+        self.state = tk.Label(head, text="未登录", bg=T.c("surface"), fg=T.c("ink_2"),
                               font=T.FONT_SMALL, width=14, anchor="w")
         self.state.pack(side="left")
         self.btn = RoundButton(head, text="刷新状态", kind="ghost",
@@ -62,9 +62,9 @@ class AccountRow(tk.Frame):
         self.btn.pack(side="left")
 
         # 登录区（默认收起）
-        self.panel = tk.Frame(self, bg=T.CARD)
-        self.qr_label = tk.Label(self.panel, bg=T.CARD)
-        self.hint = tk.Label(self.panel, text="", bg=T.CARD, fg=T.TEXT_DIM,
+        self.panel = tk.Frame(self, bg=T.c("surface"))
+        self.qr_label = tk.Label(self.panel, bg=T.c("surface"))
+        self.hint = tk.Label(self.panel, text="", bg=T.c("surface"), fg=T.c("ink_2"),
                              font=T.FONT_SMALL, anchor="w", justify="left")
         self._photo: tk.PhotoImage | None = None
 
@@ -72,7 +72,7 @@ class AccountRow(tk.Frame):
 
     def check(self) -> None:
         """后台查登录态"""
-        self.state.configure(text="检查中…", fg=T.TEXT_DIM)
+        self.state.configure(text="检查中…", fg=T.c("ink_2"))
 
         def work() -> None:
             try:
@@ -88,10 +88,10 @@ class AccountRow(tk.Frame):
 
     def _apply(self, logged: bool, text: str) -> None:
         if logged:
-            self.state.configure(text="已登录", fg=T.OK)
+            self.state.configure(text="已登录", fg=T.c("ok"))
             self.btn.configure(text="重新登录", command=self.open_login)
         else:
-            self.state.configure(text=text or "未登录", fg=T.WARN)
+            self.state.configure(text=text or "未登录", fg=T.c("warn"))
             self.btn.configure(text="登录", command=self.open_login)
 
     # ---- 登录入口 ----
@@ -113,7 +113,7 @@ class AccountRow(tk.Frame):
         self.qr_label.pack(anchor="w", pady=(4, 6))
         self.hint.configure(text="正在生成二维码…")
         self.hint.pack(anchor="w")
-        self.state.configure(text="等待扫码", fg=T.ACCENT)
+        self.state.configure(text="等待扫码", fg=T.c("accent"))
 
         def on_qr(img_bytes: bytes) -> None:
             # 这个回调在后台登录线程里被调用，只能往队列丢
@@ -168,14 +168,14 @@ class AccountRow(tk.Frame):
                 img = tk.PhotoImage(data=base64.b64encode(img_bytes).decode())
             except Exception as exc:  # noqa: BLE001
                 self.hint.configure(text=f"二维码解码失败：{type(exc).__name__}: {exc}",
-                                    fg=T.ERR)
+                                    fg=T.c("bad"))
                 return
 
         self._photo = img                       # 必须留引用，否则被 GC 掉变空白
         self.qr_label.configure(image=img, width=img.width(), height=img.height())
         self.qr_label.image = img               # 双保险
         self.hint.configure(text="用「智慧树 APP → 扫一扫」扫这个码\n"
-                                 "约 3 分钟过期，程序会自动换新码", fg=T.TEXT_DIM)
+                                 "约 3 分钟过期，程序会自动换新码", fg=T.c("ink_2"))
 
     # ---- 智慧职教：粘贴 token ----
 
@@ -185,26 +185,26 @@ class AccountRow(tk.Frame):
         tk.Label(self.panel,
                  text="浏览器登录 icve.com.cn → F12 → Application → Local Storage\n"
                       "复制 token（UUID）或 access_token（JWT），粘到下面",
-                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                  anchor="w", justify="left").pack(anchor="w", pady=(4, 6))
         self.token_var = tk.StringVar()
         ent = ttk.Entry(self.panel, textvariable=self.token_var, width=64)
         ent.pack(anchor="w", pady=(0, 8))
         ent.focus_set()
-        row = tk.Frame(self.panel, bg=T.CARD)
+        row = tk.Frame(self.panel, bg=T.c("surface"))
         row.pack(anchor="w")
         RoundButton(row, text="验证并保存", kind="accent",
                    command=self._save_icve).pack(side="left")
-        self.icve_hint = tk.Label(row, text="", bg=T.CARD, fg=T.TEXT_DIM,
+        self.icve_hint = tk.Label(row, text="", bg=T.c("surface"), fg=T.c("ink_2"),
                                   font=T.FONT_SMALL)
         self.icve_hint.pack(side="left", padx=(10, 0))
 
     def _save_icve(self) -> None:
         token = self.token_var.get().strip()
         if not token:
-            self.icve_hint.configure(text="先粘个 token 进来", fg=T.WARN)
+            self.icve_hint.configure(text="先粘个 token 进来", fg=T.c("warn"))
             return
-        self.icve_hint.configure(text="验证中…", fg=T.TEXT_DIM)
+        self.icve_hint.configure(text="验证中…", fg=T.c("ink_2"))
 
         def work() -> None:
             try:
@@ -221,7 +221,7 @@ class AccountRow(tk.Frame):
             except Exception as exc:  # noqa: BLE001
                 self.page.ui(self.icve_hint.configure,
                              text=f"失败：{type(exc).__name__}: {str(exc)[:80]}",
-                             fg=T.ERR)
+                             fg=T.c("bad"))
                 self.page.ui(self._apply, False, "未登录")
 
         threading.Thread(target=work, daemon=True).start()
@@ -229,7 +229,7 @@ class AccountRow(tk.Frame):
     def _icve_done(self, okc: bool, cli) -> None:
         if not okc:
             msg = getattr(cli, "last_error", "") or "验证没通过"
-            self.icve_hint.configure(text=msg[:100], fg=T.ERR)
+            self.icve_hint.configure(text=msg[:100], fg=T.c("bad"))
             self._apply(False, "未登录")
             return
         # 验证通过 → 落盘（icve 的 Settings 没有 save()，走它自带的 save_auth）
@@ -239,9 +239,9 @@ class AccountRow(tk.Frame):
 
             save_auth(config_path(), getattr(cli, "token", ""),
                       getattr(cli, "sso_token", ""))
-            self.icve_hint.configure(text="已保存", fg=T.OK)
+            self.icve_hint.configure(text="已保存", fg=T.c("ok"))
         except Exception as exc:  # noqa: BLE001
-            self.icve_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.WARN)
+            self.icve_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.c("warn"))
         self._apply(True, "已登录")
         self.page.app.on_login_changed(self.platform)
 
@@ -252,28 +252,28 @@ class AccountRow(tk.Frame):
             w.pack_forget()
         tk.Label(self.panel,
                  text="学习通用手机号 / 密码登录（密码存 state/secrets.ini，不进仓库）",
-                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                  anchor="w", justify="left").pack(anchor="w", pady=(4, 6))
 
-        row1 = tk.Frame(self.panel, bg=T.CARD)
+        row1 = tk.Frame(self.panel, bg=T.c("surface"))
         row1.pack(anchor="w", pady=2)
-        tk.Label(row1, text="手机号", bg=T.CARD, fg=T.TEXT_DIM,
+        tk.Label(row1, text="手机号", bg=T.c("surface"), fg=T.c("ink_2"),
                  font=T.FONT_SMALL, width=7, anchor="w").pack(side="left")
         self.cx_user = tk.StringVar()
         ttk.Entry(row1, textvariable=self.cx_user, width=28).pack(side="left")
 
-        row2 = tk.Frame(self.panel, bg=T.CARD)
+        row2 = tk.Frame(self.panel, bg=T.c("surface"))
         row2.pack(anchor="w", pady=2)
-        tk.Label(row2, text="密码", bg=T.CARD, fg=T.TEXT_DIM,
+        tk.Label(row2, text="密码", bg=T.c("surface"), fg=T.c("ink_2"),
                  font=T.FONT_SMALL, width=7, anchor="w").pack(side="left")
         self.cx_pwd = tk.StringVar()
         ttk.Entry(row2, textvariable=self.cx_pwd, width=28, show="•").pack(side="left")
 
-        row3 = tk.Frame(self.panel, bg=T.CARD)
+        row3 = tk.Frame(self.panel, bg=T.c("surface"))
         row3.pack(anchor="w", pady=(8, 0))
         RoundButton(row3, text="登录", kind="accent",
                    command=self._save_chaoxing).pack(side="left")
-        self.cx_hint = tk.Label(row3, text="", bg=T.CARD, fg=T.TEXT_DIM,
+        self.cx_hint = tk.Label(row3, text="", bg=T.c("surface"), fg=T.c("ink_2"),
                                 font=T.FONT_SMALL)
         self.cx_hint.pack(side="left", padx=(10, 0))
 
@@ -281,9 +281,9 @@ class AccountRow(tk.Frame):
         user = self.cx_user.get().strip()
         pwd = self.cx_pwd.get().strip()
         if not (user and pwd):
-            self.cx_hint.configure(text="手机号和密码都要填", fg=T.WARN)
+            self.cx_hint.configure(text="手机号和密码都要填", fg=T.c("warn"))
             return
-        self.cx_hint.configure(text="登录中…", fg=T.TEXT_DIM)
+        self.cx_hint.configure(text="登录中…", fg=T.c("ink_2"))
 
         def work() -> None:
             try:
@@ -306,7 +306,7 @@ class AccountRow(tk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     def _cx_done(self, okc: bool, msg: str) -> None:
-        self.cx_hint.configure(text=msg[:80], fg=T.OK if okc else T.ERR)
+        self.cx_hint.configure(text=msg[:80], fg=T.c("ok") if okc else T.c("bad"))
         self._apply(okc, "已登录" if okc else "登录失败")
         if okc:
             self.panel.pack_forget()
@@ -315,7 +315,7 @@ class AccountRow(tk.Frame):
     # ---- 收尾 ----
 
     def _login_done(self, okc: bool, msg: str) -> None:
-        self.hint.configure(text=msg, fg=T.OK if okc else T.ERR)
+        self.hint.configure(text=msg, fg=T.c("ok") if okc else T.c("bad"))
         self._apply(okc, "已登录" if okc else "登录失败")
         if okc:
             for w in self.panel.winfo_children():
@@ -333,76 +333,76 @@ class SettingsPage(Page):
         self._q: queue.Queue = queue.Queue()
         self._drain()
 
-        scroller = ScrollFrame(self, bg=T.BG, pad=0)
+        scroller = ScrollFrame(self, bg=T.c("bg"), pad=0)
         scroller.pack(fill="both", expand=True)
-        wrap = tk.Frame(scroller.inner, bg=T.BG)
+        wrap = tk.Frame(scroller.inner, bg=T.c("bg"))
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
         # ---- 平台边界（先看这个再调参数）----
         c0 = Card(wrap)
         c0.pack(fill="x", pady=(0, 14))
-        tk.Label(c0.body, text="平台边界：哪个能开多线程、哪个能提倍速", bg=T.CARD,
-                 fg=T.TEXT, font=T.FONT_H2, anchor="w").pack(fill="x")
+        tk.Label(c0.body, text="平台边界：哪个能开多线程、哪个能提倍速", bg=T.c("surface"),
+                 fg=T.c("ink"), font=T.FONT_H2, anchor="w").pack(fill="x")
         tk.Label(c0.body, text="倍速/线程是全局的，三个平台耐受度相反——换平台刷记得改回来",
-                 bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+                 bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                  anchor="w", justify="left").pack(fill="x", pady=(2, 8))
 
         from ...backend.limits import LIMITS
 
-        grid = tk.Frame(c0.body, bg=T.CARD)
+        grid = tk.Frame(c0.body, bg=T.c("surface"))
         grid.pack(fill="x")
         heads = ("平台", "线程", "倍速", "说明")
         for col, h in enumerate(heads):
-            tk.Label(grid, text=h, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+            tk.Label(grid, text=h, bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                      anchor="w").grid(row=0, column=col, sticky="w",
                                       padx=(0, 14), pady=(0, 6))
 
         for row, key in enumerate(("zhs", "icve", "chaoxing"), start=1):
             lim = LIMITS[key]
-            tk.Label(grid, text=lim.label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+            tk.Label(grid, text=lim.label, bg=T.c("surface"), fg=T.c("ink"), font=T.FONT_UI,
                      anchor="w").grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
-            tk.Label(grid, text=lim.jobs, bg=T.CARD,
-                     fg=T.OK if lim.jobs_good else T.WARN,
+            tk.Label(grid, text=lim.jobs, bg=T.c("surface"),
+                     fg=T.c("ok") if lim.jobs_good else T.c("warn"),
                      font=T.FONT_UI, anchor="w").grid(row=row, column=1, sticky="w",
                                                       padx=(0, 14), pady=3)
-            tk.Label(grid, text=lim.speed, bg=T.CARD,
-                     fg=T.OK if lim.speed_good else T.WARN,
+            tk.Label(grid, text=lim.speed, bg=T.c("surface"),
+                     fg=T.c("ok") if lim.speed_good else T.c("warn"),
                      font=T.FONT_UI, anchor="w").grid(row=row, column=2, sticky="w",
                                                       padx=(0, 14), pady=3)
             note = (("多线程 OK　" if lim.jobs_good else "单线程　")
                     + ("能提倍速" if lim.speed_good else "别提倍速"))
-            tk.Label(grid, text=note, bg=T.CARD, fg=T.TEXT_DIM, font=T.FONT_SMALL,
+            tk.Label(grid, text=note, bg=T.c("surface"), fg=T.c("ink_2"), font=T.FONT_SMALL,
                      anchor="w").grid(row=row, column=3, sticky="w", pady=3)
 
         tk.Label(c0.body, text="绿 = 吃得住，橙 = 别碰",
-                 bg=T.CARD, fg=T.TEXT_FAINT, font=T.FONT_TINY,
+                 bg=T.c("surface"), fg=T.c("ink_3"), font=T.FONT_TINY,
                  anchor="w").pack(fill="x", pady=(8, 0))
 
         # ---- 刷课参数 ----
         c1 = Card(wrap)
         c1.pack(fill="x")
-        tk.Label(c1.body, text="刷课参数", bg=T.CARD, fg=T.TEXT,
+        tk.Label(c1.body, text="刷课参数", bg=T.c("surface"), fg=T.c("ink"),
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
         # 默认值（[common]）：平台没单独配就用这两个
         self.f_speed = Field(c1.body, "默认倍速", "0.1 ~ 100（1 秒真实时间推进几秒视频）")
         self.f_jobs = Field(c1.body, "默认线程", "平台没单独配时用这个")
 
-        tk.Frame(c1.body, bg=T.LINE, height=1).pack(fill="x", pady=(12, 10))
-        tk.Label(c1.body, text="分平台（留空 = 用上面的默认值）", bg=T.CARD,
-                 fg=T.TEXT_DIM, font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(0, 6))
+        tk.Frame(c1.body, bg=T.c("line"), height=1).pack(fill="x", pady=(12, 10))
+        tk.Label(c1.body, text="分平台（留空 = 用上面的默认值）", bg=T.c("surface"),
+                 fg=T.c("ink_2"), font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(0, 6))
 
-        grid = tk.Frame(c1.body, bg=T.CARD)
+        grid = tk.Frame(c1.body, bg=T.c("surface"))
         grid.pack(fill="x")
         for col, head in enumerate(("平台", "倍速", "线程")):
-            tk.Label(grid, text=head, bg=T.CARD, fg=T.TEXT_FAINT,
+            tk.Label(grid, text=head, bg=T.c("surface"), fg=T.c("ink_3"),
                      font=T.FONT_TINY, anchor="w").grid(
                 row=0, column=col, sticky="w", padx=(0, 16), pady=(0, 4))
 
         self.plat_vars: dict[str, dict[str, tk.StringVar]] = {}
         for row, (key, label) in enumerate(
                 (("zhs", "智慧树"), ("icve", "智慧职教"), ("chaoxing", "学习通")), start=1):
-            tk.Label(grid, text=label, bg=T.CARD, fg=T.TEXT, font=T.FONT_UI,
+            tk.Label(grid, text=label, bg=T.c("surface"), fg=T.c("ink"), font=T.FONT_UI,
                      anchor="w", width=10).grid(row=row, column=0, sticky="w", pady=2)
             sp_var, jb_var = tk.StringVar(), tk.StringVar()
             ttk.Entry(grid, textvariable=sp_var, width=10).grid(
@@ -411,14 +411,14 @@ class SettingsPage(Page):
                 row=row, column=2, sticky="w", pady=2)
             self.plat_vars[key] = {"speed": sp_var, "jobs": jb_var}
 
-        tk.Frame(c1.body, bg=T.LINE, height=1).pack(fill="x", pady=(12, 10))
+        tk.Frame(c1.body, bg=T.c("line"), height=1).pack(fill="x", pady=(12, 10))
         self.f_threshold = Field(c1.body, "完成阈值", "0.91 = 播到 91% 就算完成")
         self.f_rest = Field(c1.body, "每几条休息", "0 = 不休息")
 
         # ---- 题库 ----
         c2 = Card(wrap)
         c2.pack(fill="x", pady=(12, 0))
-        tk.Label(c2.body, text="题库（刷题用）", bg=T.CARD, fg=T.TEXT,
+        tk.Label(c2.body, text="题库（刷题用）", bg=T.c("surface"), fg=T.c("ink"),
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
         self.f_qb_token = Field(c2.body, "题库 token", "enncy.cn 个人中心 → 更多配置",
@@ -427,18 +427,18 @@ class SettingsPage(Page):
         self.f_require_all = Field(c2.body, "全覆盖才交",
                                    "true = 有任何一题没答案就整份不提交")
 
-        qb_bar = tk.Frame(c2.body, bg=T.CARD)
+        qb_bar = tk.Frame(c2.body, bg=T.c("surface"))
         qb_bar.pack(fill="x", pady=(10, 0))
         RoundButton(qb_bar, text="只保存 token", kind="ghost", height=28,
                     command=self.save_qb_token).pack(side="left")
         self.qb_hint = tk.Label(qb_bar, text="存到 state/secrets.ini，不进 git",
-                                bg=T.CARD, fg=T.TEXT_FAINT, font=T.FONT_TINY)
+                                bg=T.c("surface"), fg=T.c("ink_3"), font=T.FONT_TINY)
         self.qb_hint.pack(side="left", padx=(10, 0))
 
         # ---- 账号 ----
         c3 = Card(wrap)
         c3.pack(fill="x", pady=(12, 0))
-        tk.Label(c3.body, text="账号", bg=T.CARD, fg=T.TEXT,
+        tk.Label(c3.body, text="账号", bg=T.c("surface"), fg=T.c("ink"),
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
 
         self.acc_zhs = AccountRow(c3.body, self, "zhs", "智慧树")
@@ -449,7 +449,7 @@ class SettingsPage(Page):
         self.acc_chaoxing.pack(fill="x", pady=(10, 0))
 
         # ---- 保存 ----
-        bar = tk.Frame(wrap, bg=T.BG)
+        bar = tk.Frame(wrap, bg=T.c("bg"))
         bar.pack(fill="x", pady=(12, 0))
         RoundButton(bar, text="保存设置", kind="accent",
                    command=self.save).pack(side="left")
@@ -517,7 +517,7 @@ class SettingsPage(Page):
         """只保存题库 token（不动别的设置）"""
         token = self.f_qb_token.get().strip()
         if not token:
-            self.qb_hint.configure(text="token 是空的", fg=T.WARN)
+            self.qb_hint.configure(text="token 是空的", fg=T.c("warn"))
             return
         try:
             from ...backend.config import (config_path, load_settings, save_secret,
@@ -529,10 +529,10 @@ class SettingsPage(Page):
             if not st.qb_enabled:
                 st.qb_enabled = True
                 save_settings(st)
-            self.qb_hint.configure(text=f"已保存到 {path.name}", fg=T.OK)
+            self.qb_hint.configure(text=f"已保存到 {path.name}", fg=T.c("ok"))
             self.app.log("ok", f"题库 token 已保存（{len(token)} 字符）")
         except Exception as exc:  # noqa: BLE001
-            self.qb_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.ERR)
+            self.qb_hint.configure(text=f"保存失败：{type(exc).__name__}", fg=T.c("bad"))
 
     def save(self) -> None:
         try:

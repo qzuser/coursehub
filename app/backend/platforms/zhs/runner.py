@@ -752,7 +752,8 @@ def _print_summary(summary: RunSummary) -> None:
     rule("=")
 
 
-def _run_homework(settings: AppSettings, session: Any, selected: list[Any]) -> None:
+def _run_homework(settings: AppSettings, session: Any, selected: list[Any],
+                  on_progress: Any = None) -> None:
     """做章节作业/测验
 
     行为受 `[homework] require_all` 控制：
@@ -766,6 +767,14 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any]) -> N
     from zhs.zhidao.homework.worker import HomeworkWorker
 
     from . import bank_gate, bank_first
+
+    def _notify(name: str, done: int, total: int, note: str = "") -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(name, done, max(total, 1), note)
+        except Exception:  # noqa: BLE001,S110
+            pass
 
     say()
     rule("=")
@@ -803,9 +812,13 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any]) -> N
 
         cache = ZhidaoHomeworkCache()
         worker = HomeworkWorker(session, cfg, cache, llm=None, question_bank=None)
+        done_n = 0
+        total_n = len(pending)
+        _notify(f"{entry.label}：开始", done_n, total_n, f"共 {total_n} 份作业")
 
         for item in pending:
             name = getattr(item, "exam_name", "?")
+            _notify(name, done_n, total_n, "正在查题库…")
             if bank is not None:
                 okc, plan, note = bank_gate.build_plan(
                     worker, item, str(entry.recruit_id), "625", bank
@@ -836,9 +849,16 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any]) -> N
                 err(f"    {name} 处理失败 — {type(exc).__name__}: {str(exc)[:120]}")
             finally:
                 bank_first.clear_plan()
+                done_n += 1
+                _notify(name, done_n, total_n, "本份处理完")
+
+        _notify(f"{entry.label}：完成", done_n, total_n, "")
 
     say()
     info(f"作业小结：达标 {total_ok}｜跳过 {total_skip}（题库没覆盖）｜失败 {total_fail}")
+    _notify("全部完成", total_ok + total_skip + total_fail,
+            max(total_ok + total_skip + total_fail, 1),
+            f"达标 {total_ok}｜跳过 {total_skip}｜失败 {total_fail}")
     if bank is not None:
         info(bank_first.stats_line(bank))    # 和 bank_first 共用一份实现
         bank.close()

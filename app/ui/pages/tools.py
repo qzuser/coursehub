@@ -33,55 +33,55 @@ class ToolsPage(Page):
         self._running = False
         self._drain()
 
-        scroller = ScrollFrame(self, bg=T.BG, pad=0)
+        scroller = ScrollFrame(self, bg=T.c("bg"), pad=0)
         scroller.pack(fill="both", expand=True)
-        wrap = tk.Frame(scroller.inner, bg=T.BG)
+        wrap = tk.Frame(scroller.inner, bg=T.c("bg"))
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
         card = Card(wrap)
         card.pack(fill="x")
-        tk.Label(card.body, text="常用操作", bg=T.CARD, fg=T.TEXT,
+        tk.Label(card.body, text="常用操作", bg=T.c("surface"), fg=T.c("ink"),
                  font=T.FONT_H2, anchor="w").pack(fill="x")
-        tk.Label(card.body, text="结果都打到「日志」页", bg=T.CARD, fg=T.TEXT_DIM,
+        tk.Label(card.body, text="结果都打到「日志」页", bg=T.c("surface"), fg=T.c("ink_2"),
                  font=T.FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 12))
 
         self.buttons: dict[str, RoundButton] = {}
         self._hints: list[tk.Label] = []
         for key, label, hint in ACTIONS:
-            row = tk.Frame(card.body, bg=T.CARD)
+            row = tk.Frame(card.body, bg=T.c("surface"))
             row.pack(fill="x", pady=6)
             btn = RoundButton(row, text=label, width=14,
                              command=lambda k=key: self.run_action(k))
             btn.pack(side="left")
             self.buttons[key] = btn
-            lb = tk.Label(row, text=hint, bg=T.CARD, fg=T.TEXT_DIM,
+            lb = tk.Label(row, text=hint, bg=T.c("surface"), fg=T.c("ink_2"),
                           font=T.FONT_SMALL, anchor="w", justify="left",
                           wraplength=560)
             lb.pack(side="left", padx=(12, 0), fill="x", expand=True)
             self._hints.append(lb)
 
         # 课程序号（probe / homework 用）
-        opt = tk.Frame(card.body, bg=T.CARD)
+        opt = tk.Frame(card.body, bg=T.c("surface"))
         opt.pack(fill="x", pady=(12, 0))
-        tk.Label(opt, text="课程序号", bg=T.CARD, fg=T.TEXT_DIM,
+        tk.Label(opt, text="课程序号", bg=T.c("surface"), fg=T.c("ink_2"),
                  font=T.FONT_SMALL, width=10, anchor="w").pack(side="left")
         self.course_idx = tk.StringVar(value="1")
         ttk.Entry(opt, textvariable=self.course_idx, width=6).pack(side="left")
-        tk.Label(opt, text="探测上报用第几门课；做作业填 0 = 全部", bg=T.CARD,
-                 fg=T.TEXT_DIM, font=T.FONT_SMALL).pack(side="left", padx=(10, 0))
+        tk.Label(opt, text="探测上报用第几门课；做作业填 0 = 全部", bg=T.c("surface"),
+                 fg=T.c("ink_2"), font=T.FONT_SMALL).pack(side="left", padx=(10, 0))
 
         # 最近一次动作的结果
         res = Card(wrap)
         res.pack(fill="both", expand=True, pady=(14, 0))
-        tk.Label(res.body, text="最近一次结果", bg=T.CARD, fg=T.TEXT,
+        tk.Label(res.body, text="最近一次结果", bg=T.c("surface"), fg=T.c("ink"),
                  font=T.FONT_H2, anchor="w").pack(fill="x", pady=(0, 8))
-        self.out = tk.Text(res.body, bg=T.CARD, fg=T.TEXT, font=T.FONT_MONO,
+        self.out = tk.Text(res.body, bg=T.c("surface"), fg=T.c("ink"), font=T.FONT_MONO,
                            borderwidth=0, height=8, wrap="word", state="disabled")
         self.out.pack(fill="both", expand=True)
-        self.out.tag_configure("ok", foreground=T.OK)
-        self.out.tag_configure("warn", foreground=T.WARN)
-        self.out.tag_configure("err", foreground=T.ERR)
-        self.out.tag_configure("dim", foreground=T.TEXT_DIM)
+        self.out.tag_configure("ok", foreground=T.c("ok"))
+        self.out.tag_configure("warn", foreground=T.c("warn"))
+        self.out.tag_configure("err", foreground=T.c("bad"))
+        self.out.tag_configure("dim", foreground=T.c("ink_2"))
         self._say("还没跑过工具动作。", "dim")
         self.bind("<Configure>", self._fit_hints)
 

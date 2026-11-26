@@ -17,3 +17,6 @@ dist/shots/
 
 # 多账号档案（含真实凭据）
 profiles/
+
+# 题库本地备份（真实题目+答案）
+question_bank.db

@@ -26,7 +26,12 @@ url     = https://tk.enncy.cn/query
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import sqlite3
+import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -47,20 +52,116 @@ class BankClient:
     """极简题库客户端（只做「题目 → 答案文本」这一件事）"""
 
     def __init__(self, token: str, url: str = "https://tk.enncy.cn/query",
-                 timeout: float = 20.0) -> None:
+                 timeout: float = 20.0, cache_path: str | Path | None = None) -> None:
         self.token = (token or "").strip()
         self.url = url or "https://tk.enncy.cn/query"
         self.hits = 0
         self.miss = 0
         self.errors = 0
+        self.cache_hits = 0
+        self.cache_path = Path(cache_path) if cache_path else None
+        self._db = self._open_cache()
         self._http = httpx.Client(
             timeout=timeout,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
         )
 
+    # ------------------------------------------------------------ 本地备份
+
+    def _open_cache(self) -> sqlite3.Connection | None:
+        """查过的题落地保存：命中的永久留，没命中的留 7 天
+
+        文件放在当前档案的 state/ 下（跟着账号走，不进 git）。
+        """
+        if not self.cache_path:
+            return None
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(str(self.cache_path), timeout=10)
+            db.execute("""CREATE TABLE IF NOT EXISTS questions (
+                qhash   TEXT PRIMARY KEY,
+                title   TEXT NOT NULL,
+                answer  TEXT,
+                parts   TEXT,
+                from_ai INTEGER DEFAULT 0,
+                found   INTEGER DEFAULT 1,
+                created REAL NOT NULL
+            )""")
+            db.commit()
+            return db
+        except Exception:  # noqa: BLE001,S110
+            return None
+
+    @staticmethod
+    def _hash(title: str, qtype: str) -> str:
+        return hashlib.sha256(f"{qtype}|{title}".encode("utf-8")).hexdigest()[:24]
+
+    def _cache_get(self, qhash: str) -> BankAnswer | None | bool:
+        """读缓存
+
+        返回 BankAnswer = 命中；None = 查过但没答案；False = 没查过
+        """
+        if self._db is None:
+            return False
+        try:
+            row = self._db.execute(
+                "SELECT answer, parts, from_ai, found, created FROM questions WHERE qhash=?",
+                (qhash,),
+            ).fetchone()
+        except Exception:  # noqa: BLE001
+            return False
+        if row is None:
+            return False
+        answer, parts_json, from_ai, found, created = row
+        if not found:
+            # 没答案的记录 7 天后过期（题库可能后来补录）
+            if time.time() - float(created) > 7 * 86400:
+                return False
+            return None
+        try:
+            return BankAnswer(raw=answer, parts=json.loads(parts_json),
+                              from_ai=bool(from_ai))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _cache_put(self, qhash: str, title: str, qtype: str,
+                   ans: BankAnswer | None) -> None:
+        if self._db is None:
+            return
+        try:
+            self._db.execute(
+                "INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?,?,?)",
+                (qhash, title,
+                 ans.raw if ans else "",
+                 json.dumps(ans.parts, ensure_ascii=False) if ans else "[]",
+                 1 if ans and ans.from_ai else 0,
+                 1 if ans else 0,
+                 time.time()),
+            )
+            self._db.commit()
+        except Exception:  # noqa: BLE001,S110
+            pass
+
+    def cache_stats(self) -> tuple[int, int]:
+        """(缓存里的总题数, 有答案的题数)"""
+        if self._db is None:
+            return 0, 0
+        try:
+            total = self._db.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+            found = self._db.execute(
+                "SELECT COUNT(*) FROM questions WHERE found=1").fetchone()[0]
+            return int(total), int(found)
+        except Exception:  # noqa: BLE001
+            return 0, 0
+
     def close(self) -> None:
         try:
             self._http.close()
+        except Exception:  # noqa: BLE001,S110
+            pass
+        try:
+            if self._db is not None:
+                self._db.close()
         except Exception:  # noqa: BLE001,S110
             pass
 
@@ -74,6 +175,18 @@ class BankClient:
         """
         if not self.token or not title:
             return None
+
+        # 先查本地备份，不重复请求（enncy 按次扣额度）
+        qhash = self._hash(title, qtype)
+        cached = self._cache_get(qhash)
+        if cached is not False:
+            self.cache_hits += 1
+            if cached is None:
+                self.miss += 1
+            else:
+                self.hits += 1
+            return cached
+
         params = {"title": title[:400], "token": self.token}
         if qtype:
             params["type"] = qtype
@@ -84,20 +197,22 @@ class BankClient:
             self.errors += 1
             return None
 
-        if not isinstance(data, dict) or data.get("code") != 1:
+        result: BankAnswer | None = None
+        if isinstance(data, dict) and data.get("code") == 1:
+            inner = data.get("data") or {}
+            raw = str(inner.get("answer") or "").strip()
+            parts = [p.strip() for p in _SPLIT.split(raw) if p.strip()]
+            if raw and parts:
+                result = BankAnswer(raw=raw, parts=parts,
+                                    from_ai=bool(inner.get("ai")))
+
+        # 无论有没有答案都落盘备份
+        self._cache_put(qhash, title, qtype, result)
+        if result is None:
             self.miss += 1
-            return None
-        inner = data.get("data") or {}
-        raw = str(inner.get("answer") or "").strip()
-        if not raw:
-            self.miss += 1
-            return None
-        parts = [p.strip() for p in _SPLIT.split(raw) if p.strip()]
-        if not parts:
-            self.miss += 1
-            return None
-        self.hits += 1
-        return BankAnswer(raw=raw, parts=parts, from_ai=bool(inner.get("ai")))
+        else:
+            self.hits += 1
+        return result
 
     # ------------------------------------------------------------ 映射到选项
 

@@ -29,11 +29,11 @@ class CoursesPage(Page):
     def __init__(self, master: tk.Misc, app) -> None:
         super().__init__(master, app)
 
-        wrap = tk.Frame(self, bg=T.BG)
+        wrap = tk.Frame(self, bg=T.c("bg"))
         wrap.pack(fill="both", expand=True, padx=22, pady=18)
 
         # ---- 工具条 ----
-        bar = tk.Frame(wrap, bg=T.BG)
+        bar = tk.Frame(wrap, bg=T.c("bg"))
         bar.pack(fill="x", pady=(0, 12))
 
         self.btn_refresh = RoundButton(bar, text="刷新列表", command=self.refresh)
@@ -72,10 +72,10 @@ class CoursesPage(Page):
         sb.pack(side="right", fill="y")
 
         # 斑马纹：交替底色，长列表更好扫
-        self.tree.tag_configure("odd", background=T.CARD, foreground=T.TEXT)
-        self.tree.tag_configure("even", background=T.LINE_SOFT, foreground=T.TEXT)
-        self.tree.tag_configure("done", background=T.CARD, foreground=T.OK)
-        self.tree.tag_configure("warn", background=T.CARD, foreground=T.WARN)
+        self.tree.tag_configure("odd", background=T.c("surface"), foreground=T.c("ink"))
+        self.tree.tag_configure("even", background=T.c("line"), foreground=T.c("ink"))
+        self.tree.tag_configure("done", background=T.c("surface"), foreground=T.c("ok"))
+        self.tree.tag_configure("warn", background=T.c("surface"), foreground=T.c("warn"))
         self.tree.bind("<Button-1>", self._on_click)
 
         self._checked: set[str] = set()
@@ -178,7 +178,7 @@ class CoursesPage(Page):
         iid = self.tree.insert("", "end",
                                values=("", PLAT_LABEL.get(plat, plat), "—", "", text),
                                tags=("warn",))
-        self.tree.tag_configure("warn", background=T.CARD)
+        self.tree.tag_configure("warn", background=T.c("surface"))
         self._rows.pop(iid, None)
 
     def _add_rows(self, rows: list) -> None:
