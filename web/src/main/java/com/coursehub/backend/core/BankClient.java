@@ -26,11 +26,13 @@ public final class BankClient {
     /** 共享缓存：两端共用一份，web 查到的桌面端直接能用。 */
     private final java.nio.file.Path sharedCacheFile;
 
-    /** 共享缓存路径：环境变量 CH_SHARED_CACHE 指定，默认项目根的 shared/。 */
+    /** 共享缓存路径：系统属性 coursehub.root > 环境变量 CH_SHARED_CACHE > 当前目录。 */
     private static java.nio.file.Path sharedPath() {
+        String root = System.getProperty("coursehub.root");
+        if (root != null && !root.isBlank()) return java.nio.file.Path.of(root, "shared", "question-bank.json");
         String env = System.getenv("CH_SHARED_CACHE");
-        if (env != null && !env.isBlank()) return java.nio.file.Path.of(env);
-        return java.nio.file.Path.of("D:\\Docker\\git clone\\coursehub\\shared", "question-bank.json");
+        if (env != null && !env.isBlank()) return java.nio.file.Path.of(env, "question-bank.json");
+        return java.nio.file.Path.of("shared", "question-bank.json");
     }
 
     public BankClient(String token) {

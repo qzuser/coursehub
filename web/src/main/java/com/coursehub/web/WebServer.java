@@ -372,6 +372,7 @@ public final class WebServer {
 
     public static void main(String[] args) throws Exception {
         Path root = Path.of(args.length > 0 ? args[0] : System.getProperty("user.dir"));
+        System.setProperty("coursehub.root", root.toAbsolutePath().toString());
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 8090;
         new WebServer(root).start(port);
     }

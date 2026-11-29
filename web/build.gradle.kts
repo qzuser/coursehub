@@ -44,5 +44,6 @@ tasks.register<JavaExec>("runWeb") {
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.coursehub.web.WebServer")
     jvmArgs("-Dfile.encoding=UTF-8")
-    args(project.file("..").resolve("coursehub").absolutePath, "8090")
+    // 数据根=web 项目自身目录（便携版解压即用，profiles 自动建在本目录）
+    args(project.projectDir.absolutePath, "8090")
 }

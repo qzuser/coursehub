@@ -680,11 +680,11 @@ private fun SettingsPage(state: AppState) {
     SectionCard("智慧树", "怕并发不怕倍速，保持 -j 1 最稳") {
         SettingSwitch("题库门禁（requireAll）", state.settings.requireAllAnswers, { v -> state.updateSettings { it.copy(requireAllAnswers = v) } })
         SettingSwitch("启用题库查询", state.settings.tikuEnabled, { v -> state.updateSettings { it.copy(tikuEnabled = v) } })
-        SettingText("并发数", "${state.settings.zhsThreads}（建议 1）")
-        SettingText("倍速", "${state.settings.zhsSpeed}x（4x 稳定）")
+        SettingNumber("并发数", state.settings.zhsThreads, 1..8, "建议 1") { v -> state.updateSettings { it.copy(zhsThreads = v) } }
+        SettingNumber("倍速", state.settings.zhsSpeed, 1..100, "4x 稳定") { v -> state.updateSettings { it.copy(zhsSpeed = v) } }
     }
     SectionCard("学习通", "能多线程，别提倍速") {
-        SettingText("并发数", "${state.settings.cxThreads}")
+        SettingNumber("并发数", state.settings.cxThreads, 1..16, "别提倍速") { v -> state.updateSettings { it.copy(cxThreads = v) } }
     }
     SectionCard("外观与更新", "界面偏好") {
         SettingSwitch("自动检查更新", state.settings.autoUpdate, { v -> state.updateSettings { it.copy(autoUpdate = v) } })
@@ -710,6 +710,23 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f), color = T.c("text"))
         AppSwitch(checked, onChange)
+    }
+}
+
+/** 设置行：左侧 label + 小字 hint，右侧 － [数字] ＋ 三个 Subtle 按钮，范围用 coerceIn 限制。 */
+@OptIn(UnstableSaltUiApi::class)
+@Composable
+private fun SettingNumber(label: String, value: Int, range: IntRange, hint: String, onChange: (Int) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = T.c("text"))
+            Subtitle(hint)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AppButton("－", { onChange((value - 1).coerceIn(range)) }, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
+            Text("$value", color = T.c("highlight"), fontWeight = FontWeight.Medium)
+            AppButton("＋", { onChange((value + 1).coerceIn(range)) }, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
+        }
     }
 }
 
