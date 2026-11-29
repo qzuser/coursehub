@@ -1,4 +1,4 @@
-﻿/* CourseHub Web SPA — 零依赖原生 JS */
+/* CourseHub Web SPA — 零依赖原生 JS */
 const API = '';
 let current = 'dashboard';
 let selectedAccount = localStorage.getItem('ch-account')||'';
@@ -54,7 +54,7 @@ function renderNav(){
   const p = PAGES.find(x=>x[0]===current);
   $('title').textContent = p[1]; $('subtitle').textContent = p[3];
 }
-function go(k){ current=k; renderNav(); refresh(); }
+function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
 function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
@@ -333,12 +333,18 @@ async function doHomework(){
 
 /* ---------- 队列池 ---------- */
 async function pageTasks(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="refresh()">↻</button></div><div id="tList"></div></div>`;
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>任务队列</h3><span class="spacer"></span><span class="small muted" id="tStats"></span><button class="btn sm" onclick="renderTasks()">↻</button></div><div id="tList"></div></div>`;
+  renderTasks();
+  if(window._taskTimer) clearInterval(window._taskTimer);
+  window._taskTimer=setInterval(()=>{ if(current==='tasks') renderTasks(); },1500);
+}
+async function renderTasks(){
   const d=await api('/api/tasks'); const rows=d.items||[]; const s=d.stats||{};
+  if(!$('tStats')) return;
   $('tStats').textContent=`并发 ${d.concurrency} · 运行 ${s.running} · 排队 ${s.queued} · 完成 ${s.done} · 失败 ${s.failed}`;
   if(!rows.length){ $('tList').innerHTML='<div class="empty">暂无任务，去课程或作业页提交</div>'; return; }
   $('tList').innerHTML=`<table><thead><tr><th>任务</th><th>类型</th><th>账号</th><th>进度</th><th>状态</th><th></th></tr></thead><tbody>
-  ${rows.map(t=>`<tr><td>${esc(t.name)}</td><td><span class="tag">${esc(t.type)}</span></td><td class="muted">${esc(t.account||'当前')}</td>
+  ${rows.map(t=>`<tr><td>${esc(t.name)}</td><td><span class="tag">${esc(t.type||t.action||'-')}</span></td><td class="muted">${esc(t.account||'当前')}</td>
    <td><div class="row"><div class="bar" style="flex:1"><i style="width:${t.progress||0}%"></i></div><span class="small muted">${t.progress||0}%</span></div></td>
    <td><span class="tag ${t.status==='done'?'ok':t.status==='failed'?'err':t.status==='running'?'hi':''}">${esc(t.status)}</span><div class="small muted">${esc(t.message||'')}</div></td>
    <td>${['queued','running'].includes(t.status)?`<button class="btn sm danger" onclick="cancelTask('${t.id}')">取消</button>`:''}</td></tr>`).join('')}</tbody></table>`;

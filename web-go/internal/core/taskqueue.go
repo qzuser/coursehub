@@ -12,6 +12,7 @@ type Task struct {
     ID       string
     Name     string
     Account  string
+    Action   string
     Status   string  // queued/running/done/failed/cancelled
     Progress int
     Message  string
@@ -21,7 +22,7 @@ type Task struct {
 
 func (t *Task) ToMap() map[string]interface{} {
     t.mu.RLock(); defer t.mu.RUnlock()
-    return M("id", t.ID, "name", t.Name, "account", t.Account,
+    return M("id", t.ID, "name", t.Name, "account", t.Account, "type", t.Action,
         "status", t.Status, "progress", t.Progress, "message", t.Message, "created", t.Created)
 }
 
@@ -48,7 +49,7 @@ type TaskFunc func(t *Task, cb func(name string, pct float64, detail string)) er
 
 func (q *TaskQueue) Submit(name, action, account string, fn TaskFunc) *Task {
     id := fmt.Sprintf("T%d-%d", time.Now().UnixMilli(), q.seq.Add(1))
-    t := &Task{ID: id, Name: name, Account: account, Status: "queued", Created: time.Now().UnixMilli()}
+    t := &Task{ID: id, Name: name, Account: account, Action: action, Status: "queued", Created: time.Now().UnixMilli()}
     q.tasks.Store(id, t)
     go func() {
         q.sem <- struct{}{}
