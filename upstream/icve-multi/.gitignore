@@ -1,0 +1,28 @@
+﻿# 登录态 / 运行产物
+state/
+logs/
+*.log
+*.json
+!config.ini
+
+# 缓存
+__pycache__/
+*.py[cod]
+.venv*/
+*.egg-info/
+
+# 打包 / 签名产物
+build/
+dist/
+*.spec
+*.exe
+*.cer
+*.pfx
+*.pvk
+
+# 编辑器和系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
