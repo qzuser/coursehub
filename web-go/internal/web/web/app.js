@@ -15,8 +15,6 @@ const PAGES = [
   ['courses','课程','▤','三平台课程与章节进度'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
-  ['proxies','代理池','⇢','代理节点与健康检查'],
-  ['schedules','计划任务','◷','定时与周期任务'],
   ['logs','日志','≡','运行记录'],
 ];
 
@@ -56,7 +54,7 @@ function renderNav(){
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -69,19 +67,17 @@ function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar)
 /* ---------- 总览 ---------- */
 let DASH_LI={};
 async function pageDashboard(){
-  $('content').innerHTML=`<div class="grid g4" id="metrics"></div><div class="section" id="dash2"></div>`;
-  const [tq,px,ac,sc]=await Promise.all([api('/api/tasks'),api('/api/proxies'),api('/api/accounts'),api('/api/schedules')]);
+  $('content').innerHTML=`<div class="grid g2" id="metrics"></div><div class="section" id="dash2"></div>`;
+  const [tq,ac]=await Promise.all([api('/api/tasks'),api('/api/accounts')]);
   const accounts=ac.items||[];
   // 已登录账号数：任一平台 VALID 即算
   const loggedCount=accounts.filter(a=>a.zhs||a.icve||a.chaoxing).length;
   $('metrics').innerHTML=[
     ['已登录账号', loggedCount+'/'+accounts.length, '共 '+accounts.length+' 个档案'],
     ['队列任务', tq.stats?.running??0, '运行中 / 共 '+(tq.stats?.total??0)],
-    ['可用代理', px.stats?.alive??0, '共 '+(px.stats?.total??0)+' 个节点'],
-    ['计划任务', sc.items?.length??0, '定时规则'],
   ].map(([l,v,f])=>`<div class="card metric"><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
   $('dash2').innerHTML=`<div class="card"><h3>快速开始</h3><div class="desc">常用操作一步到位</div>
-    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('schedules')">计划任务</button></div></div>`;
+    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button></div></div>`;
 }
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
@@ -350,68 +346,6 @@ async function renderTasks(){
    <td>${['queued','running'].includes(t.status)?`<button class="btn sm danger" onclick="cancelTask('${t.id}')">取消</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }
 async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已取消'); refresh(); }
-
-/* ---------- 代理池 ---------- */
-async function pageProxies(){
-  $('content').innerHTML=`<div class="grid g2">
-   <div class="card"><h3>添加代理</h3><div class="desc">支持多行批量粘贴（host:port）</div>
-    <textarea id="pxText" placeholder="127.0.0.1:8080&#10;1.2.3.4:3128"></textarea>
-    <div class="row wrap" style="margin-top:10px;gap:8px"><button class="btn primary" onclick="addProxies()">添加</button><button class="btn" onclick="checkProxies()">健康检查</button></div>
-    <div class="row" style="margin-top:14px;gap:8px"><span class="small muted">策略</span><select id="pxStrategy" onchange="setStrategy()"><option>round-robin</option><option>random</option><option>least-used</option></select></div>
-   </div>
-   <div class="card"><h3>节点列表</h3><div class="desc" id="pxStats"></div><div id="pxList" style="max-height:360px;overflow:auto"></div></div></div>`;
-  const d=await api('/api/proxies'); $('pxStats').textContent=`共 ${d.stats?.total??0} 个，可用 ${d.stats?.alive??0} 个`;
-  if(d.stats) $('pxStrategy').value=d.stats.strategy;
-  renderProxies(d.items||[]);
-}
-function renderProxies(rows){
-  if(!rows.length){ $('pxList').innerHTML='<div class="empty">还没有代理节点</div>'; return; }
-  $('pxList').innerHTML=`<table><thead><tr><th>地址</th><th>状态</th><th>延迟</th><th>用量</th><th></th></tr></thead><tbody>
-  ${rows.map(p=>`<tr><td>${esc(p.address)}</td><td><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td class="muted">${p.latency_ms>=0?p.latency_ms+'ms':'—'}</td><td class="muted">${p.use_count}</td><td><button class="btn sm danger" onclick="removeProxy('${esc(p.address)}')">删</button></td></tr>`).join('')}</tbody></table>`;
-}
-async function addProxies(){ const text=$('pxText').value; const d=await post('/api/proxies/import',{text}); toast(`新增 ${d.added} 个`); refresh(); }
-async function checkProxies(){ toast('检查中…'); const d=await post('/api/proxies/check',{timeout_ms:2000}); renderProxies(d.items||[]); toast('检查完成'); }
-async function removeProxy(addr){ await post('/api/proxies/remove',{address:addr}); refresh(); }
-async function setStrategy(){ await post('/api/proxies/strategy',{strategy:$('pxStrategy').value}); toast('策略已更新'); }
-
-/* ---------- 多账号 ---------- */
-let qrSession=null, qrTimer=null;
-/* ---------- 计划任务 ---------- */
-async function pageSchedules(){
-  $('content').innerHTML=`<div class="grid g2">
-   <div class="card"><h3>新建计划</h3><div class="desc">cron 格式：分 时 日 月 周；或 interval 秒数</div>
-    <div class="section"><label class="small muted">名称</label><br><input id="sName" style="width:100%" placeholder="每天早九刷课"></div>
-    <div class="row"><div style="flex:1"><label class="small muted">类型</label><br><select id="sType" onchange="schedTypeChange()"><option>cron</option><option>interval</option><option>once</option></select></div>
-    <div style="flex:1"><label class="small muted">表达式</label><br><input id="sExpr" placeholder="0 9 * * *"></div></div>
-    <div class="section"><label class="small muted">动作</label><br><select id="sAction" style="width:100%"><option value="brush">刷课</option><option value="scanHomework">扫描作业</option><option value="scanCourses">刷新课程</option></select></div>
-    <div class="section"><label class="small muted">平台 / 账号 / 课程</label><br>
-       <select id="sPlat" onchange="loadSchedCourses()" style="width:100%;margin-bottom:6px">${PLATS.map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select>
-       <select id="sAcc" style="width:100%;margin-bottom:6px">${accountOptions(true)}</select>
-       <select id="sCourse" style="width:100%"><option value="">全部课程</option></select>
-     </div>
-    <button class="btn primary" onclick="createSchedule()">添加计划</button>
-   </div>
-   <div class="card"><h3>计划列表</h3><div class="desc">触发后自动投递到队列池</div><div id="sList"></div></div></div>`;
-  const d=await api('/api/schedules'); const rows=d.items||[];
-  if(!rows.length){ $('sList').innerHTML='<div class="empty">暂无计划任务</div>'; return; }
-  $('sList').innerHTML=rows.map(s=>`<div class="row spread" style="padding:10px 0;border-bottom:1px solid var(--stroke)">
-    <div><b>${esc(s.name)}</b><div class="small muted">${esc(s.type)} · ${esc(s.expr)} · ${esc(s.action)} · 已运行 ${s.run_count} 次</div></div>
-    <div class="row"><span class="tag ${s.enabled?'ok':''}">${s.enabled?'启用':'停用'}</span>
-    <button class="btn sm" onclick="toggleSchedule('${s.id}',${!s.enabled})">${s.enabled?'停用':'启用'}</button>
-    <button class="btn sm danger" onclick="removeSchedule('${s.id}')">删</button></div></div>`).join('');
-}
-async function loadSchedCourses(){
-  const sel=$('sCourse'); if(!sel) return; sel.innerHTML='<option value="">全部课程</option>';
-  const acc=$('sAcc')?.value||'';
-  let url='/api/courses?platform='+$('sPlat').value+'&deep=0';
-  if(acc) url+='&account='+encodeURIComponent(acc);
-  const d=await api(url);
-  (d.courses||[]).forEach(c=>{ const o=document.createElement('option'); o.value=c.key; o.textContent=c.name; sel.appendChild(o); });
-}
-function schedTypeChange(){ const ph={cron:'0 9 * * *',interval:'3600',once:'2026-12-01T09:00:00'}; $('sExpr').placeholder=ph[$('sType').value]; }
-async function createSchedule(){ const d=await post('/api/schedules/create',{name:$('sName').value,type:$('sType').value,expr:$('sExpr').value,action:$('sAction').value,payload:{platform:$('sPlat').value,account:$('sAcc').value,courseKey:$('sCourse').value,courseName:$('sCourse').selectedOptions[0]?.text||''}}); toast(d.id?'已添加':'失败'); refresh(); }
-async function removeSchedule(id){ await post('/api/schedules/remove',{id}); refresh(); }
-async function toggleSchedule(id,enabled){ await post('/api/schedules/toggle',{id,enabled}); refresh(); }
 
 /* ---------- 日志 ---------- */
 async function pageLogs(){

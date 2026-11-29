@@ -9,3 +9,6 @@ session.json
 
 # 编译产物
 *.exe
+
+current.txt
+*.exe~
