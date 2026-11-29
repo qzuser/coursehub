@@ -1,0 +1,11 @@
+﻿# 测试数据/登录态
+profiles/
+shared/
+*.db
+question-bank.json
+cookies.json
+chaoxing_cookies.txt
+session.json
+
+# 编译产物
+*.exe
