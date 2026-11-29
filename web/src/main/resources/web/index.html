@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CourseHub Web · 刷课中枢</title>
+<style>
+:root{
+  --bg:#f5f6f8; --surface:#fff; --text:#1a1d21; --sub:#6b7280; --stroke:#e5e7eb;
+  --hi:#2563eb; --hi-fg:#fff; --ok:#16a34a; --warn:#d97706; --err:#dc2626;
+  --shadow:0 1px 3px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.04);
+}
+html[data-theme="dark"]{
+  --bg:#11151b; --surface:#1a2028; --text:#e5e7eb; --sub:#9ca3af; --stroke:#2b333d;
+  --hi:#3b82f6; --hi-fg:#fff; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+  --shadow:0 1px 3px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.2);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:220px;background:var(--surface);border-right:1px solid var(--stroke);padding:18px 14px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;flex-shrink:0}
+.brand{display:flex;align-items:center;gap:11px;padding:4px 6px 18px;font-weight:700;font-size:17px}
+.brand .logo{width:36px;height:36px;border-radius:10px;background:var(--hi);color:var(--hi-fg);display:grid;place-items:center;font-size:19px}
+.brand small{display:block;font-size:11px;color:var(--sub);font-weight:400}
+.nav{display:flex;flex-direction:column;gap:3px;flex:1;overflow-y:auto}
+.nav button{display:flex;align-items:center;gap:11px;width:100%;border:0;background:transparent;color:var(--sub);padding:10px 12px;border-radius:9px;cursor:pointer;font-size:14px;text-align:left}
+.nav button:hover{background:var(--bg)}
+.nav button.active{background:color-mix(in srgb,var(--hi) 13%,transparent);color:var(--hi);font-weight:600}
+.nav .ic{width:18px;text-align:center;font-size:15px}
+.side-foot{border-top:1px solid var(--stroke);padding-top:12px;font-size:12px;color:var(--sub)}
+.main{flex:1;min-width:0;padding:26px 32px 60px;max-width:1400px}
+.topbar{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:22px;gap:16px}
+.topbar h1{font-size:25px;font-weight:700;letter-spacing:-.4px}
+.topbar p{color:var(--sub);font-size:13px;margin-top:3px}
+.top-actions{display:flex;gap:8px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:50px;padding:6px 12px;font-size:12px;font-weight:600;background:var(--surface);border:1px solid var(--stroke)}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--sub)}
+.pill.ok .dot{background:var(--ok)} .pill.err .dot{background:var(--err)}
+.grid{display:grid;gap:16px}
+.g3{grid-template-columns:repeat(3,1fr)} .g4{grid-template-columns:repeat(4,1fr)} .g2{grid-template-columns:repeat(2,1fr)}
+.card{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:20px;box-shadow:var(--shadow)}
+.card h3{font-size:15px;font-weight:650;margin-bottom:3px}
+.card .desc{color:var(--sub);font-size:12px;margin-bottom:16px}
+.metric .label{color:var(--sub);font-size:12px;display:flex;align-items:center;gap:7px}
+.metric .val{font-size:30px;font-weight:700;margin:8px 0 2px;letter-spacing:-.5px}
+.metric .foot{color:var(--sub);font-size:12px}
+.row{display:flex;align-items:center;gap:12px}
+.spread{justify-content:space-between}
+.wrap{flex-wrap:wrap}
+.muted{color:var(--sub)} .small{font-size:12px}
+.btn{border:1px solid var(--stroke);background:var(--surface);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer;font-size:13px;font-weight:500}
+.btn:hover{border-color:var(--hi)} .btn.primary{background:var(--hi);color:var(--hi-fg);border-color:var(--hi)}
+.btn.danger{color:var(--err)} .btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.sm{padding:5px 10px;font-size:12px}
+input,select{background:var(--bg);border:1px solid var(--stroke);color:var(--text);border-radius:9px;padding:8px 11px;font-size:13px;font-family:inherit;outline:none}
+input:focus,select:focus{border-color:var(--hi)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--stroke)}
+th{color:var(--sub);font-weight:600;font-size:12px}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:2px 9px;border-radius:50px;font-size:11px;font-weight:600;background:var(--bg);color:var(--sub)}
+.tag.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.tag.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
+.tag.err{background:color-mix(in srgb,var(--err) 14%,transparent);color:var(--err)}
+.tag.hi{background:color-mix(in srgb,var(--hi) 14%,transparent);color:var(--hi)}
+.bar{height:6px;border-radius:50px;background:var(--stroke);overflow:hidden;min-width:70px}
+.bar>i{display:block;height:100%;background:var(--hi);border-radius:50px}
+.empty{text-align:center;color:var(--sub);padding:40px 12px;font-size:13px}
+.section{margin-bottom:18px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+.spacer{flex:1}
+.logbox{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:440px;overflow:auto}
+.logline{padding:3px 0;display:flex;gap:10px;border-bottom:1px solid var(--stroke)}
+.logline .t{color:var(--sub);flex-shrink:0}.logline .lv{font-weight:700;flex-shrink:0;width:48px}
+.lv-info{color:var(--ok)}.lv-err{color:var(--err)}.lv-warn{color:var(--warn)}
+.toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:11px 20px;border-radius:50px;font-size:13px;font-weight:600;opacity:0;transition:.2s;pointer-events:none;z-index:99}
+.toast.show{opacity:1}
+textarea{width:100%;min-height:90px;background:var(--bg);border:1px solid var(--stroke);color:var(--text);border-radius:9px;padding:10px;font-family:inherit;font-size:13px;resize:vertical}
+@media(max-width:900px){.g3,.g4,.g2{grid-template-columns:1fr}.sidebar{width:64px;padding:12px 8px}.brand span,.nav button span:not(.ic),.side-foot{display:none}.main{padding:20px 16px}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo">C</div><span>CourseHub<small>刷课中枢 · Web</small></span></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot" id="sidefoot">连接中…</div>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <div><h1 id="title">总览</h1><p id="subtitle">一切从这里开始</p></div>
+      <div class="top-actions">
+        <span class="pill" id="health"><span class="dot"></span>检测中</span>
+        <button class="btn sm" id="themeBtn">◐ 主题</button>
+        <button class="btn sm primary" onclick="refresh()">↻ 刷新</button>
+      </div>
+    </div>
+    <div id="content"></div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -20,3 +20,29 @@ profiles/
 
 # 题库本地备份（真实题目+答案）
 question_bank.db
+question-bank.json
+
+# ===== Kotlin/Compose 桌面端 + Web 端构建产物 =====
+.gradle/
+.kotlin/
+**/build/
+**/.gradle/
+**/.kotlin/
+desktop/pack-single/
+desktop/pack-stage/
+desktop/shots/
+web-data/
+
+# 安装包/大文件（发布产物不进源码库）
+*.exe
+刷课中枢.exe
+CourseHub-安装包.exe
+*.msi
+*.dmg
+
+# 本地设置
+settings.json
+hs_err_pid*.log
+
+# Web 端题库缓存/共享缓存
+shared/
