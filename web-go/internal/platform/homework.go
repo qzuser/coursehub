@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,14 +11,20 @@ import (
 
 // examSso 作业域 CAS SSO：passport/cas/login?service= → 302 ticket → 跟随种 SESSION。
 func (s *Zhs) examSso() error {
-	if s.ssoDone { return nil }
+	if s.ssoDone {
+		return nil
+	}
 	s.reloadCookies()
 	serviceURL := zhsHOMEWORK + "/studentExam/gateway/t/v1/student/getStudentHomework"
 	r, err := s.http.GetNoRedirect(zhsPASSPORT + "/cas/login?service=" + serviceURL)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	loc := s.http.Location(r)
 	if r.Status == 302 && strings.Contains(loc, "ticket=") {
-		if _, err := s.http.Get(loc, nil); err != nil { return err }
+		if _, err := s.http.Get(loc, nil); err != nil {
+			return err
+		}
 		s.ssoDone = true
 		s.debug("ok", "作业域 CAS 认证通过")
 		return nil
@@ -28,26 +35,37 @@ func (s *Zhs) examSso() error {
 // VerifyLogin 登录态探测：CASTGC 换票判断 → VALID/EXPIRED/NONE。
 func (s *Zhs) VerifyLogin() string {
 	s.reloadCookies()
-	if len(s.http.Cookies()) == 0 { return "NONE" }
+	if len(s.http.Cookies()) == 0 {
+		return "NONE"
+	}
 	serviceURL := zhsHOMEWORK + "/studentExam/gateway/t/v1/student/getStudentHomework"
 	examOK := false
 	if r, err := s.http.GetNoRedirect(zhsPASSPORT + "/cas/login?service=" + serviceURL); err == nil {
 		examOK = r.Status == 302 && strings.Contains(s.http.Location(r), "ticket=")
 	}
 	s.debug("dim", fmt.Sprintf("verifyLogin examOk=%v cookies=%d", examOK, len(s.http.Cookies())))
-	if examOK { return "VALID" }
-	if len(s.http.Cookies()) > 0 { return "EXPIRED" }
+	if examOK {
+		return "VALID"
+	}
+	if len(s.http.Cookies()) > 0 {
+		return "EXPIRED"
+	}
 	return "NONE"
 }
 
 // homeworkQuery exam_key 加密查询（无 dateFormate），检查 status=="200"。
 func (s *Zhs) homeworkQuery(recruitID, courseID string, flag int) []map[string]interface{} {
 	payload := fmt.Sprintf(`{"recruitId": "%s", "courseId": %s, "flag": %d, "pageSize": 50, "pageNum": 0}`,
-		recruitID, numOrZero(courseID), flag)
+		jq(recruitID), numOrZero(courseID), flag)
 	body, err := s.encryptedQuery(payload, s.examCipher)
-	if err != nil { return nil }
+	if err != nil {
+		return nil
+	}
 	r, err := s.http.PostForm(zhsHOMEWORK+"/studentExam/gateway/t/v1/student/getStudentHomework", body, zhsHeaders)
-	if err != nil { s.debug("warn", "作业查询失败："+err.Error()); return nil }
+	if err != nil {
+		s.debug("warn", "作业查询失败："+err.Error())
+		return nil
+	}
 	o := core.JObj(core.Parse(r.Body))
 	if status := core.JStr(o, "status"); status != "200" {
 		s.debug("warn", "作业查询 status="+status+" "+core.JStr(o, "message"))
@@ -68,30 +86,50 @@ func (s *Zhs) ScanHomework() []core.HomeworkItem {
 		return out
 	}
 	courses, err := s.listZhidao()
-	if err != nil { s.debug("err", "智慧树作业扫描失败："+err.Error()); return out }
+	if err != nil {
+		s.debug("err", "智慧树作业扫描失败："+err.Error())
+		return out
+	}
 	for ci, c := range courses {
 		recruitID, courseID := c.Extra["recruitId"], c.Extra["courseId"]
-		if recruitID == "" || courseID == "" { continue }
+		if recruitID == "" || courseID == "" {
+			continue
+		}
 		items := append(s.homeworkQuery(recruitID, courseID, 1), s.homeworkQuery(recruitID, courseID, 2)...)
 		for _, h := range items {
 			name := core.JStr(h, "examName")
-			if name == "" { name = core.JStr(h, "name") }
+			if name == "" {
+				name = core.JStr(h, "name")
+			}
 			state := core.JNum(h, "state", 1)
 			label := "state=" + strconvItoa(state)
 			switch state {
-			case 1: label = "未提交"
-			case 4: label = "已提交"
-			case 5: label = "已重置"
+			case 1:
+				label = "未提交"
+			case 4:
+				label = "已提交"
+			case 5:
+				label = "已重置"
 			}
 			score, total := core.JStr(h, "score"), core.JStr(h, "totalScore")
-			if score == "" { score = "—" }
-			if total == "" { total = "?" }
+			if score == "" {
+				score = "—"
+			}
+			if total == "" {
+				total = "?"
+			}
 			id := core.JStr(h, "id")
-			if id == "" { id = core.JStr(h, "examId") }
+			if id == "" {
+				id = core.JStr(h, "examId")
+			}
 			examID := core.JStr(h, "examId")
-			if examID == "" { examID = id }
+			if examID == "" {
+				examID = id
+			}
 			rID := recruitID
-			if rID == "" || rID == "0" { rID = strconvItoa(core.JNum(h, "recruitId", 0)) }
+			if rID == "" || rID == "0" {
+				rID = strconvItoa(core.JNum(h, "recruitId", 0))
+			}
 			extra := map[string]string{"examId": examID, "stuExamId": id, "recruitId": rID,
 				"courseId": courseID, "totalScore": total}
 			out = append(out, core.HomeworkItem{
@@ -110,64 +148,121 @@ func (s *Zhs) examPost(path, payload string) (map[string]interface{}, error) {
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		body, err := s.encryptedQuery(payload, s.examCipher)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		r, err := s.http.PostForm(zhsHOMEWORK+path, body, zhsHeaders)
 		if err == nil {
 			o := core.JObj(core.Parse(r.Body))
 			status := core.JStr(o, "status")
-			if status == "200" { return core.JObj(o["rt"]), nil }
+			if status == "200" {
+				return core.JObj(o["rt"]), nil
+			}
 			err = fmt.Errorf("作业接口 status=%s %s", status, core.JStr(o, "message"))
 		}
 		last = err
-		if attempt == 0 { time.Sleep(1500 * time.Millisecond) }
+		if attempt == 0 {
+			time.Sleep(1500 * time.Millisecond)
+		}
 	}
 	return nil, last
 }
 
+// stopOrDefault 把可选的取消钩子规整为恒 false 的空操作，兼容不传钩子的其他调用方。
+func stopOrDefault(stop []func() bool) func() bool {
+	if len(stop) > 0 && stop[0] != nil {
+		return stop[0]
+	}
+	return func() bool { return false }
+}
+
 // DoHomework 作业提交：examSso → doHomework → 题库查答案 → saveStudentAnswer → submit。
-func (s *Zhs) DoHomework(keys []string, cb func(string, float64, string)) {
+func (s *Zhs) DoHomework(keys []string, cb func(string, float64, string), stop ...func() bool) error {
+	cancelled := stopOrDefault(stop)
+	if cancelled() {
+		return nil
+	}
+	failures := []error{}
 	if err := s.examSso(); err != nil {
-		for _, k := range keys { cb(k, 100, "作业域认证失败："+err.Error()) }
-		return
+		for _, k := range keys {
+			cb(k, 100, "作业域认证失败："+err.Error())
+			failures = append(failures, fmt.Errorf("%s 作业域认证：%w", k, err))
+		}
+		return errors.Join(failures...)
 	}
 	all := s.ScanHomework()
 	wanted := map[string]bool{}
-	for _, k := range keys { wanted[k] = true }
+	for _, k := range keys {
+		wanted[k] = true
+	}
 	idx, total := 0, len(keys)
 	for _, hw := range all {
-		if !wanted[hw.Key] { continue }
+		if cancelled() {
+			break
+		}
+		if !wanted[hw.Key] {
+			continue
+		}
 		idx++
-		s.doOneHomework(hw, cb, idx, maxInt(1, total))
+		if err := s.doOneHomework(hw, cb, idx, maxInt(1, total), cancelled); err != nil {
+			failures = append(failures, fmt.Errorf("%s：%w", hw.Name, err))
+		}
 	}
-	for _, k := range keys {
-		found := false
-		for _, hw := range all { if hw.Key == k { found = true; break } }
-		if !found { cb(k, 100, "未找到作业") }
+	if !cancelled() {
+		for _, k := range keys {
+			found := false
+			for _, hw := range all {
+				if hw.Key == k {
+					found = true
+					break
+				}
+			}
+			if !found {
+				cb(k, 100, "未找到作业")
+				failures = append(failures, fmt.Errorf("%s：未找到作业", k))
+			}
+		}
 	}
+	return errors.Join(failures...)
 }
 
 // doOneHomework 做一份作业。
-func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, string), idx, total int) {
+func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, string), idx, total int, stop ...func() bool) error {
+	cancelled := stopOrDefault(stop)
 	sid, examID := hw.Extra["stuExamId"], hw.Extra["examId"]
 	recruitID, courseID := hw.Extra["recruitId"], hw.Extra["courseId"]
 	if sid == "" || examID == "" || recruitID == "" {
 		cb(hw.Name, 100, "缺少作业ID，跳过")
-		return
+		return fmt.Errorf("%s：缺少作业ID", hw.Name)
 	}
 	doPayload := fmt.Sprintf(`{"recruitId": "%s", "examId": "%s", "studentExamId": "%s", "schoolId": "625", "courseId": %s}`,
-		recruitID, examID, sid, numOrZero(courseID))
+		jq(recruitID), jq(examID), jq(sid), numOrZero(courseID))
 	rt, err := s.examPost("/studentExam/gateway/t/v1/student/doHomework", doPayload)
-	if err != nil { cb(hw.Name, 100, "失败："+err.Error()); return }
+	if err != nil {
+		cb(hw.Name, 100, "失败："+err.Error())
+		return err
+	}
 	base := core.JObj(rt["examBase"])
 	questions := []map[string]interface{}{}
 	for _, part := range core.JArr(base["workExamParts"]) {
-		for _, q := range core.JArr(core.JObj(part)["questionDtos"]) { questions = append(questions, core.JObj(q)) }
+		for _, q := range core.JArr(core.JObj(part)["questionDtos"]) {
+			questions = append(questions, core.JObj(q))
+		}
 	}
-	if len(questions) == 0 { cb(hw.Name, 100, "试卷没有题目"); return }
-	type answer struct{ eid, ans string; qtype int }
+	if len(questions) == 0 {
+		cb(hw.Name, 100, "试卷没有题目")
+		return fmt.Errorf("%s：试卷没有题目", hw.Name)
+	}
+	type answer struct {
+		eid, ans string
+		qtype    int
+	}
 	answers := []answer{}
 	missing := 0
 	for _, q := range questions {
+		if cancelled() {
+			return nil
+		}
 		eid := core.JStr(q, "eid")
 		qtype := core.JNum(core.JObj(q["questionType"]), "id", core.JNum(q, "questionType", 1))
 		title := htmlTagRe.ReplaceAllString(core.JStr(q, "name"), "")
@@ -182,7 +277,9 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 		if ans == "" {
 			missing++
 			short := title
-			if len(short) > 20 { short = short[:20] }
+			if len(short) > 20 {
+				short = short[:20]
+			}
 			cb(hw.Name, float64(idx)*100/float64(total), "题目无答案："+short)
 		}
 		answers = append(answers, answer{eid, ans, qtype})
@@ -190,28 +287,40 @@ func (s *Zhs) doOneHomework(hw core.HomeworkItem, cb func(string, float64, strin
 	if missing > 0 { // require_all 默认 true
 		s.debug("warn", fmt.Sprintf("%s：%d/%d 题无答案，整份跳过", hw.Name, missing, len(questions)))
 		cb(hw.Name, 100, fmt.Sprintf("跳过：%d 题无答案", missing))
-		return
+		return fmt.Errorf("%s：%d 题无答案", hw.Name, missing)
 	}
 	saved := 0
 	for _, a := range answers {
-		if a.ans == "" { continue }
-		ansVal := a.ans
-		if a.qtype == 3 { ansVal = `"` + ansVal + `"` }
+		if cancelled() {
+			return nil
+		}
+		if a.ans == "" {
+			continue
+		}
+		// a.ans 是题库返回的答案原文，填空题会被放进 JSON 字符串，同样需要转义。
+		ansVal := jq(a.ans)
+		if a.qtype == 3 {
+			ansVal = `"` + ansVal + `"`
+		}
 		answerItem := fmt.Sprintf(`{"examId":"%s","recruitId":"%s","stuExamId":"%s","eid":"%s","schoolId":"625","deviceId":"","examType":"","fromType":3,"answer":%s,"dataIds":"","questionType":%d}`,
-			examID, recruitID, sid, a.eid, ansVal, a.qtype)
-		savePayload := fmt.Sprintf(`{"stuExamAnswer":[%s], "recruitId": "%s"}`, answerItem, recruitID)
+			jq(examID), jq(recruitID), jq(sid), jq(a.eid), ansVal, a.qtype)
+		savePayload := fmt.Sprintf(`{"stuExamAnswer":[%s], "recruitId": "%s"}`, answerItem, jq(recruitID))
 		if _, err := s.examPost("/studentExam/gateway/t/v1/answer/saveStudentAnswer", savePayload); err != nil {
 			cb(hw.Name, 100, "失败："+err.Error())
-			return
+			return err
 		}
 		saved++
 		time.Sleep(1200 * time.Millisecond)
 	}
 	submitPayload := fmt.Sprintf(`{"recruitId": "%s", "examId": "%s", "stuExamId": "%s", "achieveCount": "%d"}`,
-		recruitID, examID, sid, saved)
+		jq(recruitID), jq(examID), jq(sid), saved)
 	subRt, err := s.examPost("/studentExam/gateway/t/v1/answer/submit", submitPayload)
-	if err != nil { cb(hw.Name, 100, "失败："+err.Error()); return }
+	if err != nil {
+		cb(hw.Name, 100, "失败："+err.Error())
+		return err
+	}
 	score := core.JStr(subRt, "score")
 	cb(hw.Name, 100, fmt.Sprintf("已提交 %d/%d 题，得分 %s", saved, len(questions), score))
 	s.debug("ok", fmt.Sprintf("%s 提交成功，得分 %s", hw.Name, score))
+	return nil
 }

@@ -22,6 +22,7 @@ public final class QrLogin {
     public static final class Session {
         public final String id;
         public final String slug;
+        public final long created = System.currentTimeMillis();
         public volatile String qrBase64;   // PNG 的 base64（含 data 前缀由调用方加）
         public volatile String state = "waiting"; // waiting/scanned/success/failed/expired
         public volatile String message = "";
@@ -36,15 +37,37 @@ public final class QrLogin {
 
     private final Backend backend;
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
+    /** session 超过 30 分钟视为过期，poll/start 时清理；最多保留 32 个。 */
+    private static final long SESSION_TTL_MS = 30L * 60 * 1000;
+    private static final int MAX_SESSIONS = 32;
+    private final ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "qr-login-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     public QrLogin(Backend backend) { this.backend = backend; }
+
+    private void cleanExpired() {
+        long now = System.currentTimeMillis();
+        for (var e : sessions.entrySet()) {
+            if (now - e.getValue().created > SESSION_TTL_MS) sessions.remove(e.getKey(), e.getValue());
+        }
+    }
 
     /** 发起扫码，返回带二维码的 session。 */
     public Session start(String slug) {
         String id = "Q" + System.currentTimeMillis() + "-" + (int)(Math.random()*1000);
         Session s = new Session(id, slug, "");
+        cleanExpired();
+        if (sessions.size() >= MAX_SESSIONS) {
+            // 超上限时先淘汰最老的一个，避免无界增长
+            sessions.entrySet().stream()
+                    .min(Comparator.comparingLong(e -> e.getValue().created))
+                    .ifPresent(e -> sessions.remove(e.getKey()));
+        }
         sessions.put(id, s);
-        new Thread(() -> runLogin(s), "qr-login-" + id).start();
+        pool.execute(() -> runLogin(s));
         // 等二维码就绪（最多 8 秒）
         for (int i = 0; i < 80 && s.qrBase64.isEmpty() && s.state.equals("waiting"); i++) {
             try { Thread.sleep(100); } catch (InterruptedException e) { break; }
@@ -52,7 +75,13 @@ public final class QrLogin {
         return s;
     }
 
-    public Session poll(String id) { return sessions.get(id); }
+    public Session poll(String id) {
+        cleanExpired();
+        return sessions.get(id);
+    }
+
+    /** 会话被淘汰/过期后，后台轮询任务应立即退出，避免占用线程池队列。 */
+    private boolean isActive(Session s) { return sessions.get(s.id) == s; }
 
     private void runLogin(Session s) {
         Http http = new Http();
@@ -69,7 +98,9 @@ public final class QrLogin {
             boolean scannedNotified = false;
             int retries = 5;
             for (int i = 0; i < 600; i++) {
+                if (!isActive(s)) return;  // 会话已被淘汰/TTL 清理，停止后台轮询
                 Thread.sleep(500);
+                if (!isActive(s)) return;
                 Http.Resp pr = http.get(PASSPORT + "/qrCodeLogin/getLoginQrInfo?qrToken=" + qrToken);
                 Map<String, Object> po = Json.obj(Json.parse(pr.body()));
                 int status = Json.num(po, "status", -1);

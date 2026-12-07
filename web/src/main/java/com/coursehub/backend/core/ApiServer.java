@@ -11,7 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 本地 REST API（零第三方依赖，JDK 自带 com.sun.net.httpserver）。
@@ -22,7 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ApiServer {
     private final Backend backend;
     private HttpServer server;
-    private final AtomicLong logCursor = new AtomicLong(0);
+    /** POST 请求体上限（1 MiB）；正常负载远小于此值，防止超大 body 打爆内存。 */
+    static final int MAX_BODY_BYTES = 1024 * 1024;
 
     public ApiServer(Backend backend) {
         this.backend = backend;
@@ -31,10 +31,18 @@ public final class ApiServer {
     public void start(int port) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/api/", this::route);
-        server.setExecutor(Executors.newCachedThreadPool());
+        // 固定线程池 + 守护线程：避免无界 newCachedThreadPool，进程退出时也不残留线程。
+        server.setExecutor(Executors.newFixedThreadPool(8, r -> {
+            Thread t = new Thread(r, "api-http");
+            t.setDaemon(true);
+            return t;
+        }));
         server.start();
         backend.log("info", "REST API 已启动 http://127.0.0.1:" + port);
     }
+
+    /** 实际绑定的端口（start 后有效；port=0 时为 OS 分配值）。 */
+    public int port() { return server == null ? -1 : server.getAddress().getPort(); }
 
     public void stop() {
         if (server != null) server.stop(0);
@@ -56,7 +64,9 @@ public final class ApiServer {
                     default -> send(ex, 404, map("error", "not found", "path", path));
                 }
             } else if ("POST".equals(method)) {
-                String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                byte[] raw = readBody(ex);
+                if (raw == null) { send(ex, 413, map("error", "payload too large")); return; }
+                String body = new String(raw, StandardCharsets.UTF_8);
                 Map<String, Object> data = Json.obj(Json.parse(body));
                 switch (path) {
                     case "/api/profile/switch" -> apiSwitchProfile(ex, data);
@@ -72,7 +82,8 @@ public final class ApiServer {
             backend.log("err", "API " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath()
                     + "：" + e.getClass().getSimpleName() + ": " + e.getMessage());
             try {
-                send(ex, 500, map("error", e.getClass().getSimpleName(), "message", str(e.getMessage())));
+                // 细节只写服务端日志，响应不回显异常信息。
+                send(ex, 500, map("error", "internal"));
             } catch (Exception ignored) {}
         } finally {
             ex.close();
@@ -132,11 +143,13 @@ public final class ApiServer {
         long since = parseLong(q.get("since"), 0);
         List<Backend.LogEntry> all = backend.logs();
         List<Object> arr = new ArrayList<>();
-        for (int i = (int) since; i < all.size(); i++) {
-            var e = all.get(i);
-            arr.add(map("level", e.level(), "message", e.message(), "time", e.time()));
+        long next = since;
+        for (var e : all) {
+            if (e.id() <= since) continue;   // 单调 id 游标：不受日志淘汰导致的下标位移影响
+            arr.add(map("id", e.id(), "level", e.level(), "message", e.message(), "time", e.time()));
+            if (e.id() > next) next = e.id();
         }
-        send(ex, 200, map("logs", arr, "next", all.size()));
+        send(ex, 200, map("logs", arr, "next", next));
     }
 
     private void apiSwitchProfile(HttpExchange ex, Map<String, Object> data) throws IOException {
@@ -189,6 +202,12 @@ public final class ApiServer {
 
     // ---------- helpers ----------
 
+    /** 读取请求体，最多 MAX_BODY_BYTES 字节；超限返回 null（由调用方回 413）。 */
+    static byte[] readBody(HttpExchange ex) throws IOException {
+        byte[] raw = ex.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
+        return raw.length > MAX_BODY_BYTES ? null : raw;
+    }
+
     private Map<String, String> query(HttpExchange ex) {
         Map<String, String> out = new LinkedHashMap<>();
         String raw = ex.getRequestURI().getQuery();
@@ -204,9 +223,7 @@ public final class ApiServer {
     private void send(HttpExchange ex, int status, Object payload) throws IOException {
         byte[] body = Json.stringify(payload).getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        // 仅绑定 127.0.0.1，不再设置通配 CORS 响应头。
         ex.sendResponseHeaders(status, body.length);
         try (OutputStream os = ex.getResponseBody()) { os.write(body); }
     }
@@ -217,7 +234,6 @@ public final class ApiServer {
         return m;
     }
 
-    private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
     private static long parseLong(String s, long def) {
         try { return Long.parseLong(s); } catch (Exception e) { return def; }
     }

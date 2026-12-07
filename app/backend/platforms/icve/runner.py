@@ -143,7 +143,7 @@ class Worker:
 
 
 def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
-              jobs: int | None = None) -> Summary:
+              jobs: int | None = None, stop_event: threading.Event | None = None) -> Summary:
     summary = Summary(total=len(cells), stop_reason="")
     if not cells:
         return summary
@@ -179,7 +179,12 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
     for c in pending:
         q.put(c)
     deadline = (time.time() + settings.limit * 60) if settings.limit else 0.0
-    stop = threading.Event()
+    stop = stop_event if stop_event is not None else threading.Event()
+    internal_stop = threading.Event()
+
+    def should_stop() -> bool:
+        return stop.is_set() or internal_stop.is_set()
+
     lock = threading.Lock()
     rest_lock = threading.Lock()
     state = {"rest_done": 0, "stop_reason": ""}
@@ -203,18 +208,18 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
         if not w.login():
             with lock:
                 state["stop_reason"] = w.client.last_error or "登录态失效"
-            stop.set()
+            internal_stop.set()
             return
-        while not stop.is_set():
+        while not should_stop():
             if deadline and time.time() > deadline:
                 with lock:
                     state["stop_reason"] = f"到了时间上限（{settings.limit} 分钟）"
-                stop.set()
+                internal_stop.set()
                 break
             if quota.exhausted():
                 with lock:
                     state["stop_reason"] = f"到了每日上限（{settings.max_per_day} 个课件）"
-                stop.set()
+                internal_stop.set()
                 break
             try:
                 cell = q.get_nowait()
@@ -240,7 +245,7 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
             if outcome.status == "stopped":
                 with lock:
                     state["stop_reason"] = outcome.detail or "平台拒绝"
-                stop.set()
+                internal_stop.set()
                 break
             if outcome.status == "ok":
                 gov.note_ok()
@@ -258,7 +263,7 @@ def run_cells(settings: Settings, token: str, sso: str, cells: list[Cell],
                 do_rest = bool(
                     settings.rest_every
                     and state["rest_done"] >= settings.rest_every
-                    and not stop.is_set()
+                    and not should_stop()
                     and not q.empty()
                 )
                 if do_rest:

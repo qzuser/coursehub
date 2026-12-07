@@ -35,4 +35,5 @@ def tqdm_sink(msg):
 
 logger.remove()
 logger.add(tqdm_sink, colorize=True, enqueue=True)
-logger.add("chaoxing.log", rotation="10 MB", level="TRACE")
+# 文件落盘只记录 INFO 及以上：DEBUG/TRACE 里可能带 cookie、令牌等会话凭据。
+logger.add("chaoxing.log", rotation="10 MB", level="INFO")

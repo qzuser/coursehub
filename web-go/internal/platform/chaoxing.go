@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"coursehub/internal/core"
 )
@@ -70,6 +72,9 @@ type cxJob struct {
 	MID       string
 	AID       string
 	PlayTime  int64
+	FaceEnc   string
+	AttDur    string
+	AttEnc    string
 }
 
 // CxQRSession 学习通二维码登录会话（避免与智慧树 QRSession 冲突）。
@@ -81,33 +86,47 @@ type CxQRSession struct {
 	QR       string `json:"qr"` // base64 PNG
 	State    string `json:"state"`
 	Message  string `json:"message"`
+	stateDir string
+	Created  time.Time
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+func (q *CxQRSession) Done() <-chan struct{} { return q.done }
+
+func (q *CxQRSession) finish() {
+	if q.done != nil {
+		q.doneOnce.Do(func() { close(q.done) })
+	}
 }
 
 var cxQRSessions sync.Map // map[string]*CxQRSession
+var cxQRSessionsMu sync.Mutex
+var cxQRSeq atomic.Int64
 
 // ---------- 正则（包级复用） ----------
 
 var (
-	reDivAny      = regexp.MustCompile(`(?i)<div\b[^>]*class\s*=\s*["'][^"']*["'][^>]*>`)
-	reInputTag    = regexp.MustCompile(`(?i)<input\b[^>]*>`)
-	reAnchor      = regexp.MustCompile(`(?i)<a\b[^>]*href\s*=\s*["']([^"']*)["'][^>]*>`)
-	reCourseName  = regexp.MustCompile(`(?is)<span\b[^>]*class\s*=\s*["'][^"']*course-name[^"']*["'][^>]*>(.*?)</span>`)
-	reNameTag     = regexp.MustCompile(`(?is)<span\b[^>]*class\s*=\s*["'][^"']*course-name[^"']*["'][^>]*>`)
-	reTag         = regexp.MustCompile(`<[^>]+>`)
-	reCPI         = regexp.MustCompile(`cpi=([^&]*)`)
-	reCurID       = regexp.MustCompile(`(?i)\bid\s*=\s*["']cur(\d{1,20})["']`)
-	reLiBlock     = regexp.MustCompile(`(?is)<li\b[^>]*>.*?</li>`)
-	reFileList    = regexp.MustCompile(`(?is)<ul\b[^>]*class\s*=\s*["'][^"']*file-list[^"']*["'][^>]*>.*?</ul>`)
-	reLiFileID    = regexp.MustCompile(`(?i)<li\b[^>]*\bfileid\s*=\s*["']([^"']*)["'][^>]*>`)
-	reClickTitle  = regexp.MustCompile(`(?is)<a\b[^>]*class\s*=\s*["'][^"']*clicktitle[^"']*["'][^>]*>(.*?)</a>`)
-	reMAArg       = regexp.MustCompile(`(?s)mArg\s*=\s*(\{.*?\});`)
-	reRT          = regexp.MustCompile(`-rt_([1d])`)
-	reNodeID      = regexp.MustCompile(`nodeId_(.*?)-`)
-	reAttrClass   = regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']*)["']`)
-	reAttrValue   = regexp.MustCompile(`(?i)\bvalue\s*=\s*["']([^"']*)["']`)
-	reAttrType    = regexp.MustCompile(`(?i)\btype\s*=\s*["']([^"']*)["']`)
-	reAttrID      = regexp.MustCompile(`(?i)\bid\s*=\s*["']([^"']*)["']`)
-	reAttrTitle   = regexp.MustCompile(`(?i)\btitle\s*=\s*["']([^"']*)["']`)
+	reDivAny     = regexp.MustCompile(`(?i)<div\b[^>]*class\s*=\s*["'][^"']*["'][^>]*>`)
+	reInputTag   = regexp.MustCompile(`(?i)<input\b[^>]*>`)
+	reAnchor     = regexp.MustCompile(`(?i)<a\b[^>]*href\s*=\s*["']([^"']*)["'][^>]*>`)
+	reCourseName = regexp.MustCompile(`(?is)<span\b[^>]*class\s*=\s*["'][^"']*course-name[^"']*["'][^>]*>(.*?)</span>`)
+	reNameTag    = regexp.MustCompile(`(?is)<span\b[^>]*class\s*=\s*["'][^"']*course-name[^"']*["'][^>]*>`)
+	reTag        = regexp.MustCompile(`<[^>]+>`)
+	reCPI        = regexp.MustCompile(`cpi=([^&]*)`)
+	reCurID      = regexp.MustCompile(`(?i)\bid\s*=\s*["']cur(\d{1,20})["']`)
+	reLiBlock    = regexp.MustCompile(`(?is)<li\b[^>]*>.*?</li>`)
+	reFileList   = regexp.MustCompile(`(?is)<ul\b[^>]*class\s*=\s*["'][^"']*file-list[^"']*["'][^>]*>.*?</ul>`)
+	reLiFileID   = regexp.MustCompile(`(?i)<li\b[^>]*\bfileid\s*=\s*["']([^"']*)["'][^>]*>`)
+	reClickTitle = regexp.MustCompile(`(?is)<a\b[^>]*class\s*=\s*["'][^"']*clicktitle[^"']*["'][^>]*>(.*?)</a>`)
+	reMAArg      = regexp.MustCompile(`(?s)mArg\s*=\s*(\{.*?\});`)
+	reRT         = regexp.MustCompile(`-rt_([1d])`)
+	reNodeID     = regexp.MustCompile(`nodeId_(.*?)-`)
+	reAttrClass  = regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']*)["']`)
+	reAttrValue  = regexp.MustCompile(`(?i)\bvalue\s*=\s*["']([^"']*)["']`)
+	reAttrType   = regexp.MustCompile(`(?i)\btype\s*=\s*["']([^"']*)["']`)
+	reAttrID     = regexp.MustCompile(`(?i)\bid\s*=\s*["']([^"']*)["']`)
+	reAttrTitle  = regexp.MustCompile(`(?i)\btitle\s*=\s*["']([^"']*)["']`)
 )
 
 // attr 从 HTML 标签里取属性值（兼容属性顺序）。
@@ -141,21 +160,30 @@ func cleanText(s string) string {
 
 // ---------- Cookie 持久化 ----------
 
-// cookiePath 保留为 profiles/<slug>/state 约定路径，供外部参考。
-func cookiePath(slug string) string {
-	return stateCookiePath(slug, "")
-}
-
-func qrPath(slug string) string {
-	return filepath.Join("profiles", slug, "state", "qrcode_cx.png")
-}
-
 // stateCookiePath 优先用构造时传入的 state 目录，否则按 profiles/<slug>/state 约定。
 func stateCookiePath(slug, stateDir string) string {
 	if stateDir != "" {
 		return filepath.Join(stateDir, "chaoxing_cookies.txt")
 	}
+	if !core.ValidSlug(slug) {
+		slug = "default"
+	}
 	return filepath.Join("profiles", slug, "state", "chaoxing_cookies.txt")
+}
+
+// stateFilePath 按显式 state 目录或 root/profiles/<slug>/state 构造文件路径。
+// slug 来自外部时必须合法，避免 ../ 逃出档案目录。
+func stateFilePath(root, slug, stateDir, name string) string {
+	if stateDir != "" {
+		return filepath.Join(stateDir, name)
+	}
+	if slug != "" && !core.ValidSlug(slug) {
+		slug = "default"
+	}
+	if root == "" {
+		root = "."
+	}
+	return filepath.Join(root, "profiles", slug, "state", name)
 }
 
 // reloadCookies 读取 profiles/<slug>/state/chaoxing_cookies.txt（k=v;k=v）。
@@ -177,8 +205,15 @@ func (s *Chaoxing) reloadCookies() {
 }
 
 // saveCookiesFor 写出 cookie 到档案目录。
-func saveCookiesFor(slug string, h *core.Http) error {
-	path := stateCookiePath(slug, "")
+func saveCookiesForRoot(root, slug string, h *core.Http) error {
+	return saveCookiesToPath(stateFilePath(root, slug, "", "chaoxing_cookies.txt"), h)
+}
+
+func saveCookiesToStateDir(stateDir string, h *core.Http) error {
+	return saveCookiesToPath(stateFilePath("", "", stateDir, "chaoxing_cookies.txt"), h)
+}
+
+func saveCookiesToPath(path string, h *core.Http) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}

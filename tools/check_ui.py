@@ -477,7 +477,7 @@ def main() -> int:
     check(TH.is_dark() == before, "能切回原主题")
 
     # PageHeader 风格组件
-    from app.ui.widgets import IconButton, PageHeader
+    from app.ui.widgets import PageHeader
 
     check(hasattr(PageHeader, "pill"), "有状态药丸组件")
     check(hasattr(app, "pill"), "顶部有状态药丸")

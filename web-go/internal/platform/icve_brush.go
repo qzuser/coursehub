@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -38,6 +39,7 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 		return err
 	}
 	totalCells, doneCells := 0, 0
+	var errs []error
 	for _, row := range rows {
 		infoId := ""
 		if row.Extra != nil {
@@ -48,6 +50,7 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 		}
 		cells, err := s.collectCells(row.Key, infoId)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("%s：课件列表读取失败：%w", row.Name, err))
 			continue
 		}
 		pending := make([]cell, 0)
@@ -61,6 +64,7 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 		}
 
 		ci := 0
+		cellFailed := 0
 		for _, c := range pending {
 			ci++
 			totalCells++
@@ -68,6 +72,7 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 			if !c.image {
 				n = int(math.Ceil(c.total / 5.0))
 			}
+			cellOK := true
 			for i := 1; i <= n; i++ {
 				pos := c.total
 				if i != n {
@@ -75,21 +80,32 @@ func (s *Icve) Brush(rows []core.CourseRow, cb func(string, float64, string)) er
 				}
 				if !s.beat(c, pos) {
 					time.Sleep(1500 * time.Millisecond)
-					s.beat(c, pos) // 失败重试一次
+					if !s.beat(c, pos) { // 失败重试一次
+						cellOK = false
+						errs = append(errs, fmt.Errorf("%s：课件 %s 第 %d/%d 段上报失败", row.Name, c.sourceId, i, n))
+					}
 				}
 				if i%2 == 0 || i == n {
 					time.Sleep(120 * time.Millisecond)
 				}
 			}
-			doneCells++
+			// 两段上报都失败时不计入完成数。
+			if cellOK {
+				doneCells++
+			} else {
+				cellFailed++
+			}
 			if cb != nil {
 				pct := float64(ci) * 100.0 / float64(max(1, len(pending)))
 				cb(row.Name, pct, fmt.Sprintf("课件 %d/%d", ci, len(pending)))
 			}
 		}
+		if cellFailed > 0 {
+			errs = append(errs, fmt.Errorf("%s：%d 个课件未完成", row.Name, cellFailed))
+		}
 	}
 	if cb != nil {
 		cb("完成", 100, fmt.Sprintf("职教刷课结束 %d/%d", doneCells, totalCells))
 	}
-	return nil
+	return errors.Join(errs...)
 }

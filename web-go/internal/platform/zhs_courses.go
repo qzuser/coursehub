@@ -17,26 +17,38 @@ func (s *Zhs) Courses(deep bool) ([]core.CourseRow, error) {
 	rows := []core.CourseRow{}
 	if r, err := s.listZhidao(); err != nil {
 		s.debug("warn", "知到课程读取失败："+err.Error())
-	} else { rows = append(rows, r...) }
+	} else {
+		rows = append(rows, r...)
+	}
 	if r, err := s.listHike(); err != nil {
 		s.debug("warn", "Hike 课程读取失败："+err.Error())
-	} else { rows = append(rows, r...) }
+	} else {
+		rows = append(rows, r...)
+	}
 	if r, err := s.listAi(); err != nil {
 		s.debug("warn", "AI 课程读取失败："+err.Error())
-	} else { rows = append(rows, r...) }
+	} else {
+		rows = append(rows, r...)
+	}
 	if r, err := s.listPolymas(); err != nil {
 		s.debug("warn", "polymas 课程读取失败："+err.Error())
-	} else { rows = append(rows, r...) }
+	} else {
+		rows = append(rows, r...)
+	}
 	if deep {
 		for i := range rows {
 			row := &rows[i]
 			var total, done int
 			var err error
 			switch row.Extra["kind"] {
-			case "zhidao": total, done, err = s.statZhidao(*row)
-			case "hike": total, done, err = s.statHike(*row)
-			case "polymas": total, done, err = s.statPolymas(*row)
-			default: continue
+			case "zhidao":
+				total, done, err = s.statZhidao(*row)
+			case "hike":
+				total, done, err = s.statHike(*row)
+			case "polymas":
+				total, done, err = s.statPolymas(*row)
+			default:
+				continue
 			}
 			if err != nil {
 				row.Status = "统计失败：" + err.Error()
@@ -44,7 +56,13 @@ func (s *Zhs) Courses(deep bool) ([]core.CourseRow, error) {
 				continue
 			}
 			row.Total, row.Done = total, done
-			if total > 0 && done >= total { row.Status = "已完成" } else if total > 0 { row.Status = fmt.Sprintf("待刷 %d", total-done) } else { row.Status = "无视频" }
+			if total > 0 && done >= total {
+				row.Status = "已完成"
+			} else if total > 0 {
+				row.Status = fmt.Sprintf("待刷 %d", total-done)
+			} else {
+				row.Status = "无视频"
+			}
 		}
 	}
 	return rows, nil
@@ -64,30 +82,40 @@ func collectVideos(chapters interface{}, rac string) []VideoInfo {
 			smalls := core.JArr(lesson["videoSmallLessons"])
 			if len(smalls) == 0 {
 				vid := core.JStr(lesson, "videoId")
-				if !isRealVideo(vid) { continue }
+				if !isRealVideo(vid) {
+					continue
+				}
 				out = append(out, VideoInfo{
 					VideoID: vid, EntryID: "0", LessonID: lessonID, ChapterID: chapterID,
 					VideoSec: core.JNum(lesson, "videoSec", 0),
-					Done: core.JNum(lesson, "watchState", 0) == 1 || core.JNum(lesson, "isStudiedLesson", 0) == 1,
-					RacID: rac,
+					Done:     core.JNum(lesson, "watchState", 0) == 1 || core.JNum(lesson, "isStudiedLesson", 0) == 1,
+					RacID:    rac,
 				})
 				continue
 			}
 			for _, smallObj := range smalls {
 				small := core.JObj(smallObj)
 				vid := core.JStr(small, "videoId")
-				if !isRealVideo(vid) { continue }
+				if !isRealVideo(vid) {
+					continue
+				}
 				entryID := core.JStr(small, "id")
-				if entryID == "" { entryID = lessonID }
+				if entryID == "" {
+					entryID = lessonID
+				}
 				sLessonID := core.JStr(small, "lessonId")
-				if sLessonID == "" { sLessonID = lessonID }
+				if sLessonID == "" {
+					sLessonID = lessonID
+				}
 				sChapterID := core.JStr(small, "chapterId")
-				if sChapterID == "" { sChapterID = chapterID }
+				if sChapterID == "" {
+					sChapterID = chapterID
+				}
 				out = append(out, VideoInfo{
 					VideoID: vid, EntryID: entryID, LessonID: sLessonID, ChapterID: sChapterID,
 					VideoSec: core.JNum(small, "videoSec", 0),
-					Done: core.JNum(small, "watchState", 0) == 1,
-					RacID: rac,
+					Done:     core.JNum(small, "watchState", 0) == 1,
+					RacID:    rac,
 				})
 			}
 		}
@@ -98,20 +126,27 @@ func collectVideos(chapters interface{}, rac string) []VideoInfo {
 // queryWatchState 调 queryStuyInfo 拿真实 watchState：优先 lv 维度（entryId），否则 lesson 维度。
 func (s *Zhs) queryWatchState(videos []VideoInfo, recruitID string) map[string]bool {
 	out := map[string]bool{}
-	if len(videos) == 0 { return out }
+	if len(videos) == 0 {
+		return out
+	}
 	lessonSet := map[string]bool{}
 	lessonIDs, videoIDs := []string{}, []string{}
 	for _, v := range videos {
 		if isRealVideo(v.LessonID) && !lessonSet[v.LessonID] {
-			lessonIDs = append(lessonIDs, v.LessonID); lessonSet[v.LessonID] = true
+			lessonIDs = append(lessonIDs, v.LessonID)
+			lessonSet[v.LessonID] = true
 		}
 	}
 	for _, v := range videos {
-		if isRealVideo(v.EntryID) { videoIDs = append(videoIDs, v.EntryID) }
+		if isRealVideo(v.EntryID) {
+			videoIDs = append(videoIDs, v.EntryID)
+		}
 	}
 	joined := func(a []string) string { return "[" + strings.Join(a, ", ") + "]" }
 	rID := recruitID
-	if rID == "" { rID = "0" }
+	if rID == "" {
+		rID = "0"
+	}
 	payload := fmt.Sprintf(`{"lessonIds": %s, "lessonVideoIds": %s, "recruitId": %s}`,
 		joined(lessonIDs), joined(videoIDs), rID)
 	o, err := s.zhidaoQuery(zhsSTUDY+"/gateway/t/v1/learning/queryStuyInfo", payload)
@@ -123,7 +158,9 @@ func (s *Zhs) queryWatchState(videos []VideoInfo, recruitID string) map[string]b
 	lv, ls := core.JObj(d["lv"]), core.JObj(d["lesson"])
 	for _, v := range videos {
 		st := core.JObj(lv[v.EntryID])
-		if len(st) == 0 { st = core.JObj(ls[v.LessonID]) }
+		if len(st) == 0 {
+			st = core.JObj(ls[v.LessonID])
+		}
 		out[v.VideoID] = core.JNum(st, "watchState", 0) == 1
 	}
 	return out
@@ -132,18 +169,32 @@ func (s *Zhs) queryWatchState(videos []VideoInfo, recruitID string) map[string]b
 // statZhidao: videolist 拿全部视频 + queryStuyInfo 拿真实 watchState。
 func (s *Zhs) statZhidao(row core.CourseRow) (int, int, error) {
 	rac := row.Extra["rac"]
-	if rac == "" { return 0, 0, nil }
+	if rac == "" {
+		return 0, 0, nil
+	}
 	body, err := s.encryptedForm(`{"recruitAndCourseId":"`+rac+`"}`, s.videoCipher)
-	if err != nil { return 0, 0, err }
+	if err != nil {
+		return 0, 0, err
+	}
 	r, err := s.http.PostForm(zhsSTUDY+"/gateway/t/v1/learning/videolist", body, zhsHeaders)
-	if err != nil { return 0, 0, err }
+	if err != nil {
+		return 0, 0, err
+	}
 	vd := core.JObj(core.JObj(core.Parse(r.Body))["data"])
 	videos := collectVideos(vd["videoChapterDtos"], rac)
-	if len(videos) == 0 { return 0, 0, nil }
+	if len(videos) == 0 {
+		return 0, 0, nil
+	}
 	states := s.queryWatchState(videos, row.Extra["recruitId"])
 	done := 0
 	for _, v := range videos {
-		if st, ok := states[v.VideoID]; ok { if st { done++ } } else if v.Done { done++ }
+		if st, ok := states[v.VideoID]; ok {
+			if st {
+				done++
+			}
+		} else if v.Done {
+			done++
+		}
 	}
 	return len(videos), done, nil
 }
@@ -151,10 +202,14 @@ func (s *Zhs) statZhidao(row core.CourseRow) (int, int, error) {
 // statHike 递归统计资源树里 studyTime >= totalTime*0.91 的节点。
 func (s *Zhs) statHike(row core.CourseRow) (int, int, error) {
 	cid := row.Extra["courseId"]
-	if cid == "" { return 0, 0, nil }
+	if cid == "" {
+		return 0, 0, nil
+	}
 	u := "https://studyresources.zhihuishu.com/studyResources/stuResouce/queryResourceMenuTree?courseId=" + cid + "&_=" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 	r, err := s.http.Get(u, zhsHeaders)
-	if err != nil { return 0, 0, err }
+	if err != nil {
+		return 0, 0, err
+	}
 	acc := []int{0, 0}
 	countHikeNodes(core.Parse(r.Body), acc)
 	return acc[0], acc[1], nil
@@ -166,10 +221,16 @@ func countHikeNodes(node interface{}, acc []int) {
 		total := core.JFloat(x, "totalTime", 0)
 		if total > 0 {
 			acc[0]++
-			if core.JFloat(x, "studyTime", 0) >= total*0.91 { acc[1]++ }
+			if core.JFloat(x, "studyTime", 0) >= total*0.91 {
+				acc[1]++
+			}
 		}
-		for _, v := range x { countHikeNodes(v, acc) }
+		for _, v := range x {
+			countHikeNodes(v, acc)
+		}
 	case []interface{}:
-		for _, v := range x { countHikeNodes(v, acc) }
+		for _, v := range x {
+			countHikeNodes(v, acc)
+		}
 	}
 }

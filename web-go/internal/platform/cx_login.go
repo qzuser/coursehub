@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	mathrand "math/rand"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,7 +39,10 @@ func aesEncrypt(plain string) (string, error) {
 }
 
 // LoginPassword 账密登录并保存 cookie。
-func LoginPassword(slug, user, pass string) (bool, string) {
+func LoginPasswordRoot(root, slug, user, pass string) (bool, string) {
+	if !core.ValidSlug(slug) {
+		return false, "无效的档案名"
+	}
 	if strings.TrimSpace(user) == "" || strings.TrimSpace(pass) == "" {
 		return false, "账号或密码为空"
 	}
@@ -66,7 +68,7 @@ func LoginPassword(slug, user, pass string) (bool, string) {
 	if !core.JBool(o["status"]) {
 		return false, core.JStr(o, "msg2")
 	}
-	if err := saveCookiesFor(slug, h); err != nil {
+	if err := saveCookiesForRoot(root, slug, h); err != nil {
 		return true, "登录成功（cookie 保存失败：" + err.Error() + "）"
 	}
 	return true, "登录成功"
@@ -76,7 +78,6 @@ func LoginPassword(slug, user, pass string) (bool, string) {
 
 func (q *CxQRSession) set(state, message, qr string) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if state != "" {
 		q.State = state
 	}
@@ -86,18 +87,70 @@ func (q *CxQRSession) set(state, message, qr string) {
 	if qr != "" {
 		q.QR = qr
 	}
+	terminal := isQRTerminal(q.State)
+	q.mu.Unlock()
+	if terminal {
+		q.finish()
+	}
 }
 
 func (q *CxQRSession) snapshot() CxQRSession {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
-	return CxQRSession{ID: q.ID, Slug: q.Slug, Platform: q.Platform, QR: q.QR, State: q.State, Message: q.Message}
+	return CxQRSession{ID: q.ID, Slug: q.Slug, Platform: q.Platform, QR: q.QR, State: q.State, Message: q.Message, stateDir: q.stateDir}
 }
 
+// maxCxQRSessions 限制学习通二维码轮询会话数量。
+const maxCxQRSessions = 32
+
 // StartCxQR 发起学习通二维码登录，等待二维码就绪后返回会话。
-func StartCxQR(slug string) (*CxQRSession, error) {
-	id := fmt.Sprintf("CXQ%d-%d", time.Now().UnixMilli(), mathrand.Intn(1000))
-	s := &CxQRSession{ID: id, Slug: slug, Platform: "chaoxing", State: "waiting"}
+func StartCxQRRoot(root, slug string) (*CxQRSession, error) {
+	if !core.ValidSlug(slug) {
+		return nil, fmt.Errorf("无效的档案名：%q", slug)
+	}
+	id := fmt.Sprintf("CXQ%d-%d", time.Now().UnixMilli(), cxQRSeq.Add(1))
+	s := &CxQRSession{ID: id, Slug: slug, Platform: "chaoxing", State: "waiting", stateDir: stateFilePath(root, slug, "", ""), Created: time.Now(), done: make(chan struct{})}
+	// 清理超过 10 分钟或已到终态的旧会话，并通知后台轮询退出。
+	cutoff := time.Now().Add(-10 * time.Minute)
+	var stale []interface{}
+	cxQRSessions.Range(func(key, val interface{}) bool {
+		old, ok := val.(*CxQRSession)
+		if !ok {
+			return true
+		}
+		old.mu.RLock()
+		terminal := isQRTerminal(old.State)
+		old.mu.RUnlock()
+		if terminal || old.Created.Before(cutoff) {
+			old.finish()
+			stale = append(stale, key)
+		}
+		return true
+	})
+	for _, key := range stale {
+		cxQRSessions.Delete(key)
+	}
+	// 达上限时淘汰最早创建的会话，避免长期运行堆积 goroutine。
+	cxQRSessionsMu.Lock()
+	defer cxQRSessionsMu.Unlock()
+	for {
+		var count int
+		var oldestKey interface{}
+		var oldest *CxQRSession
+		cxQRSessions.Range(func(key, val interface{}) bool {
+			count++
+			old, ok := val.(*CxQRSession)
+			if ok && (oldest == nil || old.Created.Before(oldest.Created)) {
+				oldestKey, oldest = key, old
+			}
+			return true
+		})
+		if count < maxCxQRSessions || oldest == nil {
+			break
+		}
+		oldest.finish()
+		cxQRSessions.Delete(oldestKey)
+	}
 	cxQRSessions.Store(id, s)
 	go runCXQR(s)
 	for i := 0; i < 80; i++ {
@@ -125,12 +178,9 @@ func PollCxQR(id string) *CxQRSession {
 	return &snap
 }
 
-// StartQR 发起学习通二维码登录（web 适配层调用），等待二维码就绪。
-func StartQR(slug string) (*CxQRSession, error) { return StartCxQR(slug) }
-
 // PollQR 统一分发：CXQ 前缀为学习通，其余为智慧树，统一返回 *QRSession。
 func PollQR(id string) *QRSession {
-	if len(id) >= 3 && id[:3] == "CXQ" {
+	if strings.HasPrefix(id, "CXQ") {
 		if c := PollCxQR(id); c != nil {
 			return &QRSession{ID: c.ID, Slug: c.Slug, Platform: c.Platform,
 				QR: c.QR, State: c.State, Message: c.Message}
@@ -162,12 +212,21 @@ func fetchBytes(u, cookie string) ([]byte, error) {
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	const maxQRBytes = 8 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxQRBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxQRBytes {
+		return nil, fmt.Errorf("二维码响应超过 %d 字节上限", maxQRBytes)
+	}
+	return b, nil
 }
 
 func fetchQR(h *core.Http, s *CxQRSession, uuid string) error {
@@ -176,7 +235,8 @@ func fetchQR(h *core.Http, s *CxQRSession, uuid string) error {
 	if err != nil {
 		return err
 	}
-	path := qrPath(s.snapshot().Slug)
+	snapshot := s.snapshot()
+	path := filepath.Join(snapshot.stateDir, "qrcode_cx.png")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err == nil {
 		_ = os.WriteFile(path, b, 0644)
 	}
@@ -186,8 +246,14 @@ func fetchQR(h *core.Http, s *CxQRSession, uuid string) error {
 
 // runCXQR 登录页取 uuid+enc → 二维码 → 轮询 getauthstatus/v2。
 func runCXQR(s *CxQRSession) {
+	select {
+	case <-s.Done():
+		return
+	default:
+	}
 	h := core.NewHttp()
-	slug := s.snapshot().Slug
+	snapshot := s.snapshot()
+	stateDir := snapshot.stateDir
 	defer func() {
 		if r := recover(); r != nil {
 			s.set("failed", fmt.Sprint(r), "")
@@ -209,7 +275,11 @@ func runCXQR(s *CxQRSession) {
 		return
 	}
 	for i := 0; i < 50; i++ {
-		time.Sleep(3 * time.Second)
+		select {
+		case <-s.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 		form := "enc=" + url.QueryEscape(encVal) + "&uuid=" + url.QueryEscape(uuid) +
 			"&doubleFactorLogin=0&forbidotherlogin=0"
 		r, err := h.PostForm(passHost+"/getauthstatus/v2", form,
@@ -219,7 +289,7 @@ func runCXQR(s *CxQRSession) {
 		}
 		d := core.JObj(core.JObj(core.Parse(r.Body))["data"])
 		if core.JBool(d["status"]) {
-			if err := saveCookiesFor(slug, h); err != nil {
+			if err := saveCookiesToStateDir(stateDir, h); err != nil {
 				s.set("failed", "cookie 保存失败："+err.Error(), "")
 				return
 			}

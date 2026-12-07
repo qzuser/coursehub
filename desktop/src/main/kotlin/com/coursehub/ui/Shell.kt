@@ -84,7 +84,10 @@ private fun MainSurface(state: AppState) {
                 section = state.section,
                 connected = state.backendStatus == "就绪",
                 darkTheme = state.darkTheme,
-                onRefresh = { state.showToast("已刷新当前页面") },
+                onRefresh = {
+                    state.refreshProfiles(); state.refreshLogin(); state.refreshCourses()
+                    state.showToast("已刷新当前页面")
+                },
                 onToggleTheme = { state.toggleTheme() }
             )
         }
@@ -295,11 +298,12 @@ private fun StatusCard(state: AppState) {
                     if (state.backendStatus == "就绪") Icons.Outlined.CheckCircle else Icons.Outlined.CloudOff,
                     null,
                     modifier = Modifier.size(16.dp),
-                    tint = if (state.backendStatus == "就绪") T.c("success") else T.c("subText")
+                    tint = if (state.backendStatus == "就绪") T.c("success") else T.c("error")
                 )
-                Text("引擎：${state.backendStatus}", style = SaltTheme.textStyles.sub, color = T.c("subText"))
+                Text("引擎：${state.backendStatus}", style = SaltTheme.textStyles.sub,
+                    color = if (state.backendStatus == "就绪") T.c("subText") else T.c("error"))
             }
-            Text("档案：${state.settings.profile}", style = SaltTheme.textStyles.sub, color = T.c("subText"))
+            Text("档案：${state.currentProfile}", style = SaltTheme.textStyles.sub, color = T.c("subText"))
         }
     }
 }

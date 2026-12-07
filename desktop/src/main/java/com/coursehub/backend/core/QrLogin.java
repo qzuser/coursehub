@@ -22,6 +22,7 @@ public final class QrLogin {
     public static final class Session {
         public final String id;
         public final String slug;
+        public final long created = System.currentTimeMillis();
         public volatile String qrBase64;   // PNG 的 base64（含 data 前缀由调用方加）
         public volatile String state = "waiting"; // waiting/scanned/success/failed/expired
         public volatile String message = "";
@@ -36,15 +37,64 @@ public final class QrLogin {
 
     private final Backend backend;
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
+    /** 追踪每个 session 的登录任务线程，cancel 时中断；执行体在轮询/等待处检查中断。 */
+    private final ConcurrentHashMap<String, Thread> workers = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong SESSION_SEQ = new java.util.concurrent.atomic.AtomicLong();
+    /** session 超过 30 分钟视为过期，poll 时清理；登录任务本身最多 5 分钟 */
+    private static final long SESSION_TTL_MS = 30L * 60 * 1000;
+    /** 同时存在的 session 上限：UI 反复点开二维码不能无限堆积线程与内存。 */
+    private static final int MAX_SESSIONS = 16;
 
     public QrLogin(Backend backend) { this.backend = backend; }
 
+    private void cleanExpired() {
+        long now = System.currentTimeMillis();
+        for (var e : sessions.entrySet()) {
+            if (now - e.getValue().created > SESSION_TTL_MS) purge(e.getKey());
+        }
+    }
+
+    /** 终止并移除一个 session；中断轮询等待，让登录任务尽快退出。 */
+    private void purge(String id) {
+        Session removed = sessions.remove(id);
+        Thread worker = workers.remove(id);
+        if (worker != null) worker.interrupt();
+        if (removed != null) removed.state = "expired";
+    }
+
+    /** 取消登录会话（供 UI 关闭二维码弹窗时调用）；幂等。 */
+    public void cancel(String id) {
+        if (id == null || id.isEmpty()) return;
+        cleanExpired();
+        purge(id);
+    }
+
     /** 发起扫码，返回带二维码的 session。 */
     public Session start(String slug) {
-        String id = "Q" + System.currentTimeMillis() + "-" + (int)(Math.random()*1000);
+        cleanExpired();
+        // 达到上限时淘汰最老的会话（先取消其任务），保证 session 数量有界。
+        while (sessions.size() >= MAX_SESSIONS) {
+            String oldest = null;
+            long min = Long.MAX_VALUE;
+            for (var e : sessions.entrySet()) {
+                if (e.getValue().created < min) { min = e.getValue().created; oldest = e.getKey(); }
+            }
+            if (oldest == null) break;
+            purge(oldest);
+        }
+        String id = "Q" + SESSION_SEQ.incrementAndGet();
         Session s = new Session(id, slug, "");
         sessions.put(id, s);
-        new Thread(() -> runLogin(s), "qr-login-" + id).start();
+        Thread worker = new Thread(() -> {
+            try {
+                runLogin(s);
+            } finally {
+                workers.remove(id);
+            }
+        }, "qr-login-" + id);
+        worker.setDaemon(true);
+        workers.put(id, worker);
+        worker.start();
         // 等二维码就绪（最多 8 秒）
         for (int i = 0; i < 80 && s.qrBase64.isEmpty() && s.state.equals("waiting"); i++) {
             try { Thread.sleep(100); } catch (InterruptedException e) { break; }
@@ -52,11 +102,16 @@ public final class QrLogin {
         return s;
     }
 
-    public Session poll(String id) { return sessions.get(id); }
+    public Session poll(String id) {
+        cleanExpired();
+        return sessions.get(id);
+    }
 
     private void runLogin(Session s) {
         Http http = new Http();
         try {
+            // 每轮循环检查中断，cancel 后不再继续轮询（不改变正常轮询节奏）。
+            if (Thread.currentThread().isInterrupted()) return;
             // 1) 访问登录页拿初始 cookie
             http.get(PASSPORT + "/login?service=" + Gologin);
             backend.log("info", "扫码登录：已获取初始会话");
@@ -69,7 +124,12 @@ public final class QrLogin {
             boolean scannedNotified = false;
             int retries = 5;
             for (int i = 0; i < 600; i++) {
-                Thread.sleep(500);
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
                 Http.Resp pr = http.get(PASSPORT + "/qrCodeLogin/getLoginQrInfo?qrToken=" + qrToken);
                 Map<String, Object> po = Json.obj(Json.parse(pr.body()));
                 int status = Json.num(po, "status", -1);

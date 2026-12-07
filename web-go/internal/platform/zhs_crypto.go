@@ -76,13 +76,7 @@ type WatchPoint struct {
 	last int
 }
 
-func NewWatchPoint() *WatchPoint        { return &WatchPoint{pts: []int{0, 1}, last: 1} }
-func NewWatchPointInit(init int) *WatchPoint {
-	if init <= 0 {
-		init = 1
-	}
-	return &WatchPoint{pts: []int{0, 1}, last: init}
-}
+func NewWatchPoint() *WatchPoint { return &WatchPoint{pts: []int{0, 1}, last: 1} }
 
 func (w *WatchPoint) Add(end int) { w.AddRange(end, w.last) }
 

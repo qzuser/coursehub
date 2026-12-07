@@ -10,7 +10,7 @@
 | 构建 | Gradle 9.3.1（wrapper） |
 | JDK | Java 21（`D:\Java\jdk-21`） |
 
-> 说明：SaltUI 是 Kotlin/Compose 组件库，没有 Java API。要用 SaltUI 就必须用 Kotlin（跑在 JVM 上）。刷课逻辑继续由 Python 内核承担，本模块只重做界面。
+> 说明：SaltUI 是 Kotlin/Compose 组件库，没有 Java API。要用 SaltUI 就必须用 Kotlin（跑在 JVM 上）。当前三平台登录、课程、作业与刷课逻辑已直接内置在本模块调用到的 Java 后端中。
 
 ## 六个页面
 
@@ -37,13 +37,9 @@ cd 'D:\Docker\git clone\coursehub\desktop'
 - 题库 `requireAllAnswers=true` 时一题没答案整份不提交。
 - 改完代码必须重新打包给用户，别只改源码。
 
-## 当前进度
+## 当前状态
 
-- [x] 项目骨架、Gradle wrapper、依赖解析
-- [x] 设计系统（T.c 语义色、字重分级、PageHeader、明暗主题）
-- [x] 六页 UI
-- [x] 编译通过验证（compileKotlin BUILD SUCCESSFUL）
-- [x] 运行验证（gradlew run，窗口正常渲染）
-- [ ] 真实界面观感人眼确认（shots/01-overview.png）
-- [ ] Python 内核桥接（列课程/作业/提交）——当前为示例数据
-- [ ] 打 exe 包（packageExe）
+- 六页 UI、设计系统和明暗主题已完成。
+- 三平台登录、课程、作业与刷课协议已内置在 Java 后端，不再依赖 Python 内核或 Web 服务。
+- `dist/CourseHub.exe` 已打包；重新生成产物请在仓库根目录运行 `打包.ps1`。
+- 智慧树重新扫码后可继续验证真实作业提交；界面观感仍需人眼确认。

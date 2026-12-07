@@ -234,9 +234,6 @@ public final class IcveService implements PlatformService {
     @Override
     public void brush(List<CourseRow> rows, ProgressFn cb) throws Exception {
         login();
-        BrushProfile prof = BrushProfile.of("icve");
-        int jobs = prof.jobs(backend.configSafe());
-        backend.log("info", "职教刷课：并发 " + jobs + "，倍速固定 1.0");
         int totalCells = 0, doneCells = 0;
         for (CourseRow row : rows) {
             List<Cell> cells = collectCells(row.key(), row.extra("infoId").isEmpty() ? row.key() : row.extra("infoId"));

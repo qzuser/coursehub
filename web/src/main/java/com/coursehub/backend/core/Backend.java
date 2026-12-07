@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 
 /**
@@ -18,12 +19,18 @@ public final class Backend {
     private final Profiles profiles;
     private final Path root;
     private final List<LogEntry> logs = new CopyOnWriteArrayList<>();
+    private final AtomicLong logSeq = new AtomicLong();
     private final BiConsumer<String, String> logSink;
     private final Map<String, PlatformService> services = new LinkedHashMap<>();
 
     public Backend(Path root, BiConsumer<String, String> logSink) {
+        this(root, logSink, null);
+    }
+
+    /** 固定到某档案的 Backend：登录态/配置读写都指向该档案，不读全局 current.txt。 */
+    public Backend(Path root, BiConsumer<String, String> logSink, String fixedSlug) {
         this.root = root;
-        this.profiles = new Profiles(root);
+        this.profiles = fixedSlug == null ? new Profiles(root) : Profiles.forProfile(root, fixedSlug);
         this.logSink = logSink != null ? logSink : (a, b) -> {};
     }
 
@@ -31,7 +38,7 @@ public final class Backend {
     public Path root() { return root; }
 
     public void log(String level, String msg) {
-        LogEntry e = new LogEntry(level, msg);
+        LogEntry e = new LogEntry(logSeq.incrementAndGet(), level, msg, System.currentTimeMillis());
         logs.add(e);
         if (logs.size() > 800) logs.remove(0);
         logSink.accept(level, msg);
@@ -47,30 +54,24 @@ public final class Backend {
     }
 
     /** 不抛异常的配置读取（刷课参数适配用）。 */
-    /** 验证所有账号的三平台登录态，返回 [{slug,name,zhs,icve,chaoxing}]。 */
+    /** 验证所有账号的三平台登录态，返回 [{slug,name,zhs,icve,chaoxing}]。
+     *  每个账号用固定档案的 Backend 单独验证，不切换全局 current.txt。 */
     public java.util.List<Map<String, Object>> verifyAllAccounts() throws IOException {
         java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
-        String original;
-        try { original = profiles.current().slug(); } catch (Exception e) { original = "default"; }
-        try {
-            for (String[] p : profiles.listProfiles()) {
-                String slug = p[0];
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("slug", slug);
-                row.put("name", p[1]);
-                try {
-                    profiles.activate(slug);
-                    services.clear();
-                    row.put("zhs", verifyOne("zhs").name());
-                    row.put("icve", verifyOne("icve").name());
-                    row.put("chaoxing", verifyOne("chaoxing").name());
-                } catch (Exception e) {
-                    row.put("zhs", "ERROR"); row.put("icve", "ERROR"); row.put("chaoxing", "ERROR");
-                }
-                out.add(row);
+        for (String[] p : profiles.listProfiles()) {
+            String slug = p[0];
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("slug", slug);
+            row.put("name", p[1]);
+            try {
+                Backend perAccount = new Backend(root, (a, b) -> {}, slug);
+                row.put("zhs", perAccount.verifyOne("zhs").name());
+                row.put("icve", perAccount.verifyOne("icve").name());
+                row.put("chaoxing", perAccount.verifyOne("chaoxing").name());
+            } catch (Exception e) {
+                row.put("zhs", "ERROR"); row.put("icve", "ERROR"); row.put("chaoxing", "ERROR");
             }
-        } finally {
-            try { profiles.activate(original); services.clear(); } catch (Exception ignored) {}
+            out.add(row);
         }
         return out;
     }
@@ -197,9 +198,11 @@ public final class Backend {
         service(platform).brush(rows, cb);
     }
 
-    public record LogEntry(String level, String message, long time) {
+    /** id 单调自增，不受日志裁剪/淘汰导致的下标位移影响。 */
+    public record LogEntry(long id, String level, String message, long time) {
+        /** 兼容旧调用（无 id）：id 为 0。 */
         public LogEntry(String level, String message) {
-            this(level, message, System.currentTimeMillis());
+            this(0, level, message, System.currentTimeMillis());
         }
     }
 }

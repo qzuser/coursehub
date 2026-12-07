@@ -5,6 +5,7 @@ import com.coursehub.backend.platform.*;
 import com.coursehub.web.module.*;
 import com.sun.net.httpserver.*;
 import java.io.*;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -22,6 +23,10 @@ public final class WebServer {
     private final QrLogin qrLogin;
     private final CxLogin cxLogin;
     private final List<Map<String, Object>> logs = Collections.synchronizedList(new ArrayList<>());
+    /** 实际绑定端口（start 时写入），用于校验同源 POST 的 Origin。 */
+    private volatile int boundPort;
+    /** POST 请求体上限（1 MiB）。正常 API 负载远小于此值，防止恶意超大 body 打爆内存。 */
+    private static final int MAX_BODY_BYTES = 1024 * 1024;
 
     public WebServer(Path root) {
         this.root = root;
@@ -99,7 +104,9 @@ public final class WebServer {
     }
 
     public void start(int port) throws IOException {
-        HttpServer srv = HttpServer.create(new InetSocketAddress(port), 0);
+        // 只监听回环地址：本服务没有任何鉴权，暴露到局域网会把账号/登录态接口敞开。
+        HttpServer srv = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
+        this.boundPort = srv.getAddress().getPort();
         srv.createContext("/", this::handle);
         srv.setExecutor(Executors.newFixedThreadPool(8));
         srv.start();
@@ -107,15 +114,51 @@ public final class WebServer {
         System.out.println("API 文档：http://localhost:" + port + "/api/health");
     }
 
+    /**
+     * CSRF 防护：POST 必须是 application/json（浏览器无法用 text/plain 等
+     * no-cors 形式伪造），且若带 Origin 头，必须精确等于本地同源地址。
+     * 允许缺省 Origin，兼容 curl 等非浏览器客户端；不降低对浏览器的保护。
+     */
+    private boolean isAllowedOrigin(String origin) {
+        return isAllowedOrigin(origin, boundPort);
+    }
+
+    /** 纯函数形式，便于测试；port 为实际绑定端口。 */
+    static boolean isAllowedOrigin(String origin, int port) {
+        if (origin == null || origin.isBlank()) return true;
+        return origin.equals("http://127.0.0.1:" + port) || origin.equals("http://localhost:" + port);
+    }
+
+    /**
+     * 浏览器对 fetch/XHR/img 都带 Sec-Fetch-Site；只接受同源、直接地址栏导航（none）
+     * 或该头缺省（非浏览器客户端）。same-site（子域）与 cross-site 一并拒绝。
+     */
+    static boolean isBlockedFetchSite(Headers h) {
+        String site = h.getFirst("Sec-Fetch-Site");
+        return site != null && !site.isBlank() && !"same-origin".equals(site) && !"none".equals(site);
+    }
+
     private void handle(HttpExchange ex) throws IOException {
         try {
             String path = ex.getRequestURI().getPath();
             String method = ex.getRequestMethod();
+            Headers h = ex.getRequestHeaders();
+            if (isBlockedFetchSite(h)) { send(ex, 403, "Forbidden"); return; }
+            if ("POST".equals(method)) {
+                if (!isAllowedOrigin(h.getFirst("Origin"))) { send(ex, 403, "Forbidden"); return; }
+                String ct = h.getFirst("Content-Type");
+                String mediaType = ct == null ? "" : ct.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                if (!"application/json".equals(mediaType)) {
+                    send(ex, 415, "Unsupported Media Type"); return;
+                }
+            }
             Map<String, String> q = query(ex.getRequestURI().getRawQuery());
             Object result;
             if ("GET".equals(method)) result = handleGet(path, q);
             else if ("POST".equals(method)) {
-                String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                byte[] raw = readBody(ex);
+                if (raw == null) { send(ex, 413, "Payload Too Large"); return; }
+                String body = new String(raw, StandardCharsets.UTF_8);
                 Map<String, Object> data = Json.obj(Json.parse(body));
                 result = handlePost(path, data);
             } else { send(ex, 405, "Method not allowed"); return; }
@@ -129,9 +172,15 @@ public final class WebServer {
             } else serveStatic(ex, path);
         } catch (Exception e) {
             addLog("err", e.getClass().getSimpleName() + ": " + e.getMessage());
-            try { send(ex, 500, Json.stringify(Json.map("error", "internal", "message", String.valueOf(e.getMessage())))); }
+            try { send(ex, 500, Json.stringify(Json.map("error", "internal", "message", "服务内部错误"))); }
             catch (Exception ignored) {}
         }
+    }
+
+    /** 读取 POST 请求体，最多 MAX_BODY_BYTES 字节；超限返回 null（由调用方回 413）。 */
+    static byte[] readBody(HttpExchange ex) throws IOException {
+        byte[] raw = ex.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
+        return raw.length > MAX_BODY_BYTES ? null : raw;
     }
 
     private Object handleGet(String path, Map<String, String> q) {
@@ -224,11 +273,19 @@ public final class WebServer {
             case "/api/accounts/delete" -> Json.map("ok", accounts.delete(Json.str(data, "slug")));
             case "/api/qrlogin/start" -> {
                 String plat = Json.str(data, "platform", "zhs"), slug = Json.str(data, "slug", "default");
+                if (!Profiles.isValidSlug(slug)) yield Json.map("ok", false, "message", "非法档案名");
                 yield plat.equals("chaoxing") ? cxLogin.startQr(slug).toMap() : qrLogin.start(slug).toMap();
             }
-            case "/api/login/password" -> cxLogin.loginPassword(Json.str(data, "slug", "default"),
-                    Json.str(data, "username"), Json.str(data, "password"));
-            case "/api/login/icve/token" -> saveIcveToken(Json.str(data, "slug", "default"), Json.str(data, "token"));
+            case "/api/login/password" -> {
+                String slug = Json.str(data, "slug", "default");
+                if (!Profiles.isValidSlug(slug)) yield Json.map("ok", false, "message", "非法档案名");
+                yield cxLogin.loginPassword(slug, Json.str(data, "username"), Json.str(data, "password"));
+            }
+            case "/api/login/icve/token" -> {
+                String slug = Json.str(data, "slug", "default");
+                if (!Profiles.isValidSlug(slug)) yield Json.map("ok", false, "message", "非法档案名");
+                yield saveIcveToken(slug, Json.str(data, "token"));
+            }
             case "/api/qrlogin/import" -> importCookies(Json.str(data, "slug", "default"),
                     Json.str(data, "text"), Json.str(data, "platform", "zhs"));
             case "/api/qrlogin/clear" -> clearLogin(Json.str(data, "slug", "default"), Json.str(data, "platform", "zhs"));
@@ -250,11 +307,20 @@ public final class WebServer {
         return Json.map("task_id", t.id, "ok", true);
     }
 
+    /** 校验来自请求的 slug，解析出档案 state 目录；非法/越界时返回 null。 */
+    private Path safeStateDir(String slug) {
+        if (!Profiles.isValidSlug(slug)) return null;
+        Path base = backend.profiles().profilesDir().normalize();
+        Path dir = base.resolve(slug).resolve("state").normalize();
+        return dir.startsWith(base) ? dir : null;
+    }
+
     private Object importCookies(String slug, String raw, String platform) {
+        Path dir = safeStateDir(slug);
+        if (dir == null) return Json.map("ok", false, "message", "非法档案名");
         try {
             raw = raw.trim();
             if ("chaoxing".equals(platform) && !raw.startsWith("[") && !raw.startsWith("{")) {
-                Path dir = backend.profiles().profilesDir().resolve(slug).resolve("state");
                 Files.createDirectories(dir);
                 Files.writeString(dir.resolve("chaoxing_cookies.txt"), raw, StandardCharsets.UTF_8);
                 accounts.invalidate(slug);
@@ -281,32 +347,39 @@ public final class WebServer {
                 }
             }
             if (arr.isEmpty()) return Json.map("ok", false, "message", "没解析出 cookie");
-            Path dir = backend.profiles().profilesDir().resolve(slug).resolve("state");
             Files.createDirectories(dir);
             Files.writeString(dir.resolve("cookies.json"), Json.stringify(arr), StandardCharsets.UTF_8);
             accounts.invalidate(slug);
             addLog("ok", slug + "：导入 " + arr.size() + " 条 cookie");
             return Json.map("ok", true, "count", arr.size());
-        } catch (Exception e) { return Json.map("ok", false, "message", e.getMessage()); }
+        } catch (Exception e) {
+            addLog("err", "导入 cookie 失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return Json.map("ok", false, "message", "导入失败，请检查输入内容");
+        }
     }
 
     private Object saveIcveToken(String slug, String token) {
+        Path dir = safeStateDir(slug);
+        if (dir == null) return Json.map("ok", false, "message", "非法档案名");
         try {
             token = token.trim();
             if (token.isEmpty()) return Json.map("ok", false, "message", "token 为空");
-            Path dir = backend.profiles().profilesDir().resolve(slug).resolve("state");
             Files.createDirectories(dir);
             Files.writeString(dir.resolve("session.json"),
                     Json.stringify(Json.map("sso_token", token, "saved_at", System.currentTimeMillis())),
                     StandardCharsets.UTF_8);
             accounts.invalidate(slug);
             return Json.map("ok", true);
-        } catch (Exception e) { return Json.map("ok", false, "message", e.getMessage()); }
+        } catch (Exception e) {
+            addLog("err", "保存 token 失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return Json.map("ok", false, "message", "保存失败");
+        }
     }
 
     private Object clearLogin(String slug, String platform) {
+        Path dir = safeStateDir(slug);
+        if (dir == null) return Json.map("ok", false, "message", "非法档案名");
         try {
-            Path dir = backend.profiles().profilesDir().resolve(slug).resolve("state");
             String file = switch (platform) {
                 case "zhs" -> "cookies.json"; case "icve" -> "session.json";
                 case "chaoxing" -> "chaoxing_cookies.txt"; default -> "";
@@ -315,7 +388,10 @@ public final class WebServer {
             boolean existed = Files.deleteIfExists(dir.resolve(file));
             accounts.invalidate(slug);
             return Json.map("ok", true, "deleted", existed);
-        } catch (Exception e) { return Json.map("ok", false, "message", e.getMessage()); }
+        } catch (Exception e) {
+            addLog("err", "清除登录态失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return Json.map("ok", false, "message", "清除失败");
+        }
     }
 
     private boolean isUndone(String state) {
@@ -348,8 +424,21 @@ public final class WebServer {
         try (OutputStream os = ex.getResponseBody()) { os.write(b); }
     }
 
+    /**
+     * 静态资源路径必须是 / 开头的普通路径，且不含 .. 段或反斜杠（Windows 下也是分隔符），
+     * 杜绝目录穿越。用解码后的 path 校验，%2e%2e 等编码形式也在这里被拦下。
+     */
+    static boolean isSafeStaticPath(String path) {
+        if (path == null || !path.startsWith("/") || path.contains("\\")) return false;
+        for (String seg : path.split("/", -1)) {
+            if (seg.equals("..") || seg.equals(".")) return false;
+        }
+        return true;
+    }
+
     private void serveStatic(HttpExchange ex, String path) throws IOException {
         String p = path.equals("/") ? "/index.html" : path;
+        if (!isSafeStaticPath(p)) { send(ex, 404, "Not found"); return; }
         String name = "web" + p;
         // 优先 classpath（jar 打包在 resources/web/）
         byte[] bytes = null;

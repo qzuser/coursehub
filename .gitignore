@@ -13,6 +13,8 @@ cookies*.txt
 
 # 上游 loguru 的日志（含 cookie 片段）
 chaoxing.log
+chaoxing.*.log
+chaoxing*.log
 dist/shots/
 
 # 多账号档案（含真实凭据）
@@ -36,6 +38,8 @@ web-data/
 # 安装包/大文件（发布产物不进源码库）
 *.exe
 刷课中枢.exe
+# Go Web 源码目录内的本地构建产物
+web-go/coursehub-web.exe
 CourseHub-安装包.exe
 *.msi
 *.dmg

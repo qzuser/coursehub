@@ -1,12 +1,24 @@
 package com.coursehub.backend.core;
 
-import java.net.*;
-import java.net.http.*;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * enncy 题库查询（coursehub 实际用的实现）。
@@ -15,6 +27,7 @@ import java.util.regex.Pattern;
  */
 public final class BankClient {
     private final String token;
+    private final boolean enabled;
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10)).build();
     private static final String URL = "https://tk.enncy.cn/query";
@@ -22,67 +35,167 @@ public final class BankClient {
 
     /** 题库缓存：题干 hash → 答案（持久化到 state/question-bank.json，重启不丢）。 */
     private final Map<String, String> cache = new ConcurrentHashMap<>();
-    private final java.nio.file.Path cacheFile;
+    private final Path cacheFile;
     /** 共享缓存：两端共用一份，web 查到的桌面端直接能用。 */
-    private final java.nio.file.Path sharedCacheFile;
+    private final Path sharedCacheFile;
 
-    /** 共享缓存路径：环境变量 CH_SHARED_CACHE 指定，默认项目根的 shared/。 */
-    private static java.nio.file.Path sharedPath() {
+    /** 共享缓存写锁：多个 BankClient / 多个进程间不能丢对方的条目。 */
+    private static final Object SHARED_LOCK = new Object();
+
+    /** 同一 key 的并发查询合并为一次网络请求；不同 key / 不同档案互不阻塞。 */
+    private final Map<String, InFlight> inFlight = new ConcurrentHashMap<>();
+
+    /** 仅用于测试的查询注入点；生产始终为 null（走 fetchAnswer 的真实 HTTP）。 */
+    private final java.util.function.BiFunction<String, Integer, String> queryFn;
+
+    private static final class InFlight {
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicReference<String> answer = new AtomicReference<>("");
+    }
+
+    /** 共享缓存路径：默认取档案根目录下的 shared/；CH_SHARED_CACHE 可覆盖。 */
+    private static Path sharedPath(Path stateDir) {
         String env = System.getenv("CH_SHARED_CACHE");
-        if (env != null && !env.isBlank()) return java.nio.file.Path.of(env);
-        return java.nio.file.Path.of("D:\\Docker\\git clone\\coursehub\\shared", "question-bank.json");
+        if (env != null && !env.isBlank()) return Path.of(env);
+        Path root = (stateDir == null) ? Path.of(".").toAbsolutePath().normalize()
+                : stateDir.toAbsolutePath().normalize();
+        // stateDir = <root>/profiles/<slug>/state
+        if (root.getFileName() != null && root.getFileName().toString().equals("state")) root = root.getParent();
+        if (root.getFileName() != null && Profiles.isValidSlug(root.getFileName().toString())) root = root.getParent();
+        if (root.getFileName() != null && root.getFileName().toString().equals("profiles")) root = root.getParent();
+        return root.resolve("shared").resolve("question-bank.json");
     }
 
     public BankClient(String token) {
-        this(token, null);
+        this(token, null, true);
     }
 
-    public BankClient(String token, java.nio.file.Path stateDir) {
+    public BankClient(String token, Path stateDir) {
+        this(token, stateDir, true);
+    }
+
+    public BankClient(String token, Path stateDir, boolean enabled) {
+        this(token, stateDir, enabled, null);
+    }
+
+    /** 包内测试构造：注入查询函数以验证 singleflight / 缓存，不发真实网络请求。 */
+    BankClient(String token, Path stateDir, boolean enabled,
+               java.util.function.BiFunction<String, Integer, String> queryFn) {
         this.token = token;
+        this.enabled = enabled;
+        this.queryFn = queryFn;
         this.cacheFile = stateDir == null ? null : stateDir.resolve("question-bank.json");
-        this.sharedCacheFile = sharedPath();
+        this.sharedCacheFile = sharedPath(stateDir);
         load();
     }
 
     private void load() {
         // 1) 本地 state 缓存
-        if (cacheFile != null && java.nio.file.Files.exists(cacheFile)) {
-            merge(cacheFile);
+        if (cacheFile != null && Files.exists(cacheFile)) {
+            mergeInto(cacheFile, cache);
         }
         // 2) 共享缓存（另一端查到的）
-        merge(sharedCacheFile);
+        mergeInto(sharedCacheFile, cache);
     }
 
-    private void merge(java.nio.file.Path f) {
-        if (f == null || !java.nio.file.Files.exists(f)) return;
+    private static void mergeInto(Path f, Map<String, String> target) {
+        if (f == null || !Files.exists(f)) return;
         try {
-            Object root = Json.parse(java.nio.file.Files.readString(f, StandardCharsets.UTF_8));
+            Object root = Json.parse(Files.readString(f, StandardCharsets.UTF_8));
             for (var e : Json.obj(root).entrySet()) {
-                cache.putIfAbsent(e.getKey(), String.valueOf(e.getValue()));
+                String v = String.valueOf(e.getValue());
+                if (!v.isEmpty()) target.putIfAbsent(e.getKey(), v);
             }
         } catch (Exception ignored) {}
     }
 
-    private void save() {
-        // 写本地
-        if (cacheFile != null) {
+    private void saveLocal() {
+        if (cacheFile == null) return;
+        try {
+            Files.createDirectories(cacheFile.getParent());
+            Path tmp = Files.createTempFile(cacheFile.getParent(), ".question-bank-", ".tmp");
             try {
-                java.nio.file.Files.createDirectories(cacheFile.getParent());
-                java.nio.file.Files.writeString(cacheFile, Json.stringify(cache), StandardCharsets.UTF_8);
+                Files.writeString(tmp, Json.stringify(cache), StandardCharsets.UTF_8);
+                moveAtomic(tmp, cacheFile);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void saveShared() {
+        synchronized (SHARED_LOCK) {
+            try {
+                Files.createDirectories(sharedCacheFile.getParent());
+                Map<String, String> merged = new LinkedHashMap<>();
+                mergeInto(sharedCacheFile, merged);
+                merged.putAll(cache);
+                Path tmp = Files.createTempFile(sharedCacheFile.getParent(), ".question-bank-", ".tmp");
+                try {
+                    Files.writeString(tmp, Json.stringify(merged), StandardCharsets.UTF_8);
+                    moveAtomic(tmp, sharedCacheFile);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
             } catch (Exception ignored) {}
         }
-        // 写共享
+    }
+
+    private static void moveAtomic(Path tmp, Path target) throws java.io.IOException {
         try {
-            java.nio.file.Files.createDirectories(sharedCacheFile.getParent());
-            java.nio.file.Files.writeString(sharedCacheFile, Json.stringify(cache), StandardCharsets.UTF_8);
-        } catch (Exception ignored) {}
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     /** 查题库，返回原始答案文本；无答案返回空串。 */
     public String query(String title, int qtype) {
         if (title == null || title.isBlank()) return "";
+        if (!enabled) return "";
         String key = qtype + "|" + title;
-        if (cache.containsKey(key)) return cache.get(key);
+        String cached = cache.get(key);
+        if (cached != null) return cached;
+        InFlight mine = new InFlight();
+        InFlight leader = inFlight.putIfAbsent(key, mine);
+        if (leader != null) {
+            try {
+                leader.done.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "";
+            }
+            return leader.answer.get();
+        }
+        try {
+            String ans = fetchAnswer(title, qtype);
+            mine.answer.set(ans);
+            return ans;
+        } finally {
+            inFlight.remove(key, mine);
+            mine.done.countDown();
+        }
+    }
+
+    /** 真正发起一次网络查询并更新缓存；HTTP 参数/载荷与原来完全一致。 */
+    private String fetchAnswer(String title, int qtype) {
+        String key = qtype + "|" + title;
+        if (queryFn != null) {
+            try {
+                String ans = queryFn.apply(title, qtype);
+                if (ans == null) ans = "";
+                if (!ans.isEmpty()) {
+                    cache.put(key, ans);
+                    saveLocal();
+                    saveShared();
+                } else {
+                    cache.put(key, "");
+                }
+                return ans;
+            } catch (Exception e) {
+                return "";
+            }
+        }
         try {
             String url = URL + "?title=" + URLEncoder.encode(title.substring(0, Math.min(400, title.length())), StandardCharsets.UTF_8)
                     + "&token=" + URLEncoder.encode(token == null ? "" : token, StandardCharsets.UTF_8)
@@ -91,17 +204,26 @@ public final class BankClient {
                     .timeout(Duration.ofSeconds(20)).header("User-Agent", UA).GET().build();
             HttpResponse<String> r = client.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             Map<String, Object> o = Json.obj(Json.parse(r.body()));
-            int code = Json.num(o, "code", 0);
+            int code = Json.num(o, "code", -1);
+            String ans = "";
             if (code == 1) {
                 Map<String, Object> d = Json.obj(o.get("data"));
-                String ans = Json.str(d, "answer");
+                ans = Json.str(d, "answer");
                 if (ans.isEmpty()) ans = Json.str(d, "ai");
-                if (!ans.isEmpty()) { cache.put(key, ans); save(); return ans; }
             }
-        } catch (Exception ignored) {}
-        cache.put(key, "");   // 记录无答案，避免重复扣次数
-        save();
-        return "";
+            if (!ans.isEmpty()) {
+                cache.put(key, ans);
+                saveLocal();
+                saveShared();
+                return ans;
+            }
+            // 明确的"无答案"响应（code=0 / code=1 但答案空）才缓存，避免重复扣次数。
+            // 超时 / DNS / 格式错误等异常不缓存，下次可以重试。
+            cache.put(key, "");
+            return "";
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static String typeStr(int qtype) {

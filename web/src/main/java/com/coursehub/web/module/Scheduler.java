@@ -12,6 +12,8 @@ public final class Scheduler {
     private final List<Map<String, Object>> rules = new CopyOnWriteArrayList<>();
     private final BiConsumer<String, Map<String, Object>> dispatcher;
     private final ScheduledExecutorService timer = Executors.newScheduledThreadPool(1);
+    /** 每条规则上次触发所在的分钟（yyyy-MM-dd HH:mm）；tick 每 30s，同一分钟只放行一次。 */
+    private final Map<String, String> lastFired = new ConcurrentHashMap<>();
 
     public Scheduler(Path file, TaskQueue queue, BiConsumer<String, Map<String, Object>> dispatcher) {
         this.file = file;
@@ -52,6 +54,7 @@ public final class Scheduler {
 
     public boolean remove(String id) {
         boolean ok = rules.removeIf(r -> id.equals(r.get("id")));
+        if (ok) lastFired.remove(id);
         if (ok) save(); return ok;
     }
 
@@ -65,8 +68,11 @@ public final class Scheduler {
     private void tick() {
         java.time.LocalDateTime now = java.time.LocalDateTime.now();
         String hhmm = String.format("%02d:%02d", now.getHour(), now.getMinute());
+        String day = now.toLocalDate().toString();
+        String minute = day + " " + hhmm;
         for (var r : rules) {
             if (!Boolean.TRUE.equals(r.get("enabled"))) continue;
+            String id = Json.str(r, "id");
             String type = Json.str(r, "type"), expr = Json.str(r, "expr");
             boolean fire = switch (type) {
                 case "daily" -> expr.equals(hhmm);
@@ -81,14 +87,17 @@ public final class Scheduler {
                 }
                 default -> false;
             };
-            if (fire) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> payload = (Map<String, Object>) r.get("payload");
-                Map<String, Object> p = payload == null ? new LinkedHashMap<>() : new LinkedHashMap<>(payload);
-                p.put("name", Json.str(r, "name"));
-                try { dispatcher.accept(Json.str(r, "action", "brush"), p); }
-                catch (Exception ignored) {}
-            }
+            if (!fire) continue;
+            // tick 每 30 秒一次，daily/weekly 只看 HH:mm，同一分钟会命中两次；
+            // 用「上次触发分钟」去重，禁用后再启用也允许重新触发。
+            if (minute.equals(lastFired.get(id))) continue;
+            lastFired.put(id, minute);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = (Map<String, Object>) r.get("payload");
+            Map<String, Object> p = payload == null ? new LinkedHashMap<>() : new LinkedHashMap<>(payload);
+            p.put("name", Json.str(r, "name"));
+            try { dispatcher.accept(Json.str(r, "action", "brush"), p); }
+            catch (Exception ignored) {}
         }
     }
 }

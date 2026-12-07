@@ -18,6 +18,7 @@ zhihuishu.com，用 httpx 的域匹配往 polymas.com 发会一个都不带（40
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -288,6 +289,7 @@ def brush_task(
     step_delay: float = 0.2,
     on_tick: Callable[[float], None] | None = None,
     force: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> str:
     """把单个资源刷到 100%
 
@@ -309,6 +311,8 @@ def brush_task(
 
     guard = min(MAX_WINDOWS, duration // WINDOW + 8)
     while end < duration and guard > 0:
+        if stop_event is not None and stop_event.is_set():
+            break
         guard -= 1
         nxt = min(end + WINDOW, duration)
         data = client.report(task.course_id, task.resource_id, end, nxt)
@@ -339,6 +343,7 @@ def run_entries(
     uuid: str = "",
     dry_run: bool = False,
     force: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, int]:
     """刷若干门 AI 智课，返回统计"""
     stats = {"ok": 0, "skip": 0, "part": 0, "fail": 0}
@@ -355,6 +360,8 @@ def run_entries(
 
     try:
         for entry in targets:
+            if stop_event is not None and stop_event.is_set():
+                break
             info(f"展开 AI 智课：{entry.label} …")
             try:
                 tasks = collect_tasks(client, entry)
@@ -376,9 +383,12 @@ def run_entries(
                 continue
 
             for i, t in enumerate(pending, 1):
+                if stop_event is not None and stop_event.is_set():
+                    break
                 info(f"  [{i}/{len(pending)}] {t.title[:56]}")
                 try:
-                    result = brush_task(client, t, step_delay=step_delay, force=force)
+                    result = brush_task(client, t, step_delay=step_delay, force=force,
+                                        stop_event=stop_event)
                 except Exception as exc:  # noqa: BLE001
                     warn(f"    失败：{type(exc).__name__}: {exc}")
                     stats["fail"] += 1
@@ -390,6 +400,8 @@ def run_entries(
                     info(f"    跳过（{t.rate:.1f}%，没有时长可补或已完成）")
                 else:
                     warn(f"    只到 {t.rate:.1f}%，可能是平台限速")
+            if stop_event is not None and stop_event.is_set():
+                break
             try:
                 term_now = tasks[0].term if tasks else int(getattr(entry, "term", 0) or 0)
                 summary = client.course_study(entry.course_id, term_now)

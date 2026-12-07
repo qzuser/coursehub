@@ -5,13 +5,17 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * 本地 REST API（零第三方依赖，JDK 自带 com.sun.net.httpserver）。
@@ -20,30 +24,82 @@ import java.util.concurrent.atomic.AtomicLong;
  * 启动：ApiServer.start(backend, 8765)
  */
 public final class ApiServer {
+    /** 请求体上限，防止本地客户端无限 POST 把内存吃光。 */
+    private static final int MAX_BODY_BYTES = 1 << 20;
     private final Backend backend;
     private HttpServer server;
-    private final AtomicLong logCursor = new AtomicLong(0);
+    private ExecutorService httpPool;
+    private final ExecutorService taskPool;
+    /** 在途异步任务，stop() 时统一取消，避免进程残留。 */
+    private final Set<Thread> asyncTasks = ConcurrentHashMap.newKeySet();
+    /** 服务绑定的回环端口，供 Origin 校验复用。 */
+    private volatile int port;
 
     public ApiServer(Backend backend) {
         this.backend = backend;
+        ThreadFactory tf = r -> {
+            Thread t = new Thread(r, "api-task");
+            t.setDaemon(true);
+            return t;
+        };
+        this.taskPool = Executors.newFixedThreadPool(2, tf);
     }
 
     public void start(int port) throws IOException {
+        this.port = port;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/api/", this::route);
-        server.setExecutor(Executors.newCachedThreadPool());
+        httpPool = Executors.newFixedThreadPool(4, r -> {
+            Thread t = new Thread(r, "api-http");
+            t.setDaemon(true);
+            return t;
+        });
+        server.setExecutor(httpPool);
         server.start();
         backend.log("info", "REST API 已启动 http://127.0.0.1:" + port);
     }
 
     public void stop() {
         if (server != null) server.stop(0);
+        if (httpPool != null) httpPool.shutdownNow();
+        for (Thread t : asyncTasks) t.interrupt();
+        asyncTasks.clear();
+        taskPool.shutdownNow();
+    }
+
+    /** 回环请求头：Host 必须是本机地址；Sec-Fetch-Site 为跨站时拒绝（DNS rebinding / CSRF）。 */
+    private boolean localRequest(HttpExchange ex) {
+        String host = ex.getRequestHeaders().getFirst("Host");
+        if (host != null && !host.isEmpty()) {
+            String h = host.trim();
+            int portAt = h.lastIndexOf(':');
+            if (portAt > 0 && h.indexOf(']') < portAt) h = h.substring(0, portAt);
+            h = h.replaceAll("^\\[|\\]$", "");
+            if (!"127.0.0.1".equalsIgnoreCase(h) && !"localhost".equalsIgnoreCase(h)
+                    && !"::1".equalsIgnoreCase(h)) return false;
+        }
+        String site = ex.getRequestHeaders().getFirst("Sec-Fetch-Site");
+        if (site != null && !site.isBlank()
+                && !"same-origin".equalsIgnoreCase(site) && !"none".equalsIgnoreCase(site)) return false;
+        return true;
     }
 
     private void route(HttpExchange ex) throws IOException {
         try {
+            if (!localRequest(ex)) {
+                send(ex, 403, map("error", "forbidden origin"));
+                return;
+            }
+            if (!allowedOrigin(ex)) {
+                send(ex, 403, map("error", "forbidden origin"));
+                return;
+            }
             String path = ex.getRequestURI().getPath();
             String method = ex.getRequestMethod();
+            if ("POST".equals(method) && !validJsonContentType(ex)) {
+                send(ex, 415, map("error", "Content-Type must be application/json"));
+                return;
+            }
             Map<String, String> q = query(ex);
             if ("GET".equals(method)) {
                 switch (path) {
@@ -56,8 +112,12 @@ public final class ApiServer {
                     default -> send(ex, 404, map("error", "not found", "path", path));
                 }
             } else if ("POST".equals(method)) {
-                String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                Map<String, Object> data = Json.obj(Json.parse(body));
+                byte[] raw = readBody(ex);
+                if (raw == null) {
+                    send(ex, 413, map("error", "request body too large"));
+                    return;
+                }
+                Map<String, Object> data = Json.obj(Json.parse(new String(raw, StandardCharsets.UTF_8)));
                 switch (path) {
                     case "/api/profile/switch" -> apiSwitchProfile(ex, data);
                     case "/api/profile/create" -> apiCreateProfile(ex, data);
@@ -72,11 +132,32 @@ public final class ApiServer {
             backend.log("err", "API " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath()
                     + "：" + e.getClass().getSimpleName() + ": " + e.getMessage());
             try {
-                send(ex, 500, map("error", e.getClass().getSimpleName(), "message", str(e.getMessage())));
+                send(ex, 500, map("error", sanitizedErrorMessage(e)));
             } catch (Exception ignored) {}
         } finally {
             ex.close();
         }
+    }
+
+    /** POST 统一要求 application/json；非 POST 不强校验（与既有行为一致）。 */
+    private boolean validJsonContentType(HttpExchange ex) {
+        String ct = ex.getRequestHeaders().getFirst("Content-Type");
+        return ct != null && ct.toLowerCase(java.util.Locale.ROOT).startsWith("application/json");
+    }
+
+    /** 有界读取请求体：超过上限返回 null（由调用方回 413），逐块读避免一次性分配过大。 */
+    private static byte[] readBody(HttpExchange ex) throws IOException {
+        var in = ex.getRequestBody();
+        byte[] buf = new byte[8192];
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > MAX_BODY_BYTES) return null;
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 
     private void apiStatus(HttpExchange ex) throws IOException {
@@ -132,16 +213,23 @@ public final class ApiServer {
         long since = parseLong(q.get("since"), 0);
         List<Backend.LogEntry> all = backend.logs();
         List<Object> arr = new ArrayList<>();
-        for (int i = (int) since; i < all.size(); i++) {
-            var e = all.get(i);
-            arr.add(map("level", e.level(), "message", e.message(), "time", e.time()));
+        long next = since;
+        for (var e : all) {
+            if (e.id() > since) {
+                arr.add(map("level", e.level(), "message", e.message(), "time", e.time()));
+                // 并发插入时列表顺序不保证 id 递增，游标必须取最大值，避免重复投递。
+                next = Math.max(next, e.id());
+            }
         }
-        send(ex, 200, map("logs", arr, "next", all.size()));
+        send(ex, 200, map("logs", arr, "next", next));
     }
 
     private void apiSwitchProfile(HttpExchange ex, Map<String, Object> data) throws IOException {
         String slug = Json.str(data, "slug");
-        if (slug.isEmpty()) { send(ex, 400, map("error", "slug required")); return; }
+        if (slug.isEmpty() || !Profiles.isValidSlug(slug)) {
+            send(ex, 400, map("error", "invalid slug"));
+            return;
+        }
         backend.switchProfile(slug);
         send(ex, 200, map("ok", true, "current", slug));
     }
@@ -153,6 +241,31 @@ public final class ApiServer {
         send(ex, 200, map("ok", true, "slug", p.slug()));
     }
 
+    /** 允许抛出受检异常的异步任务体。 */
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private void submitAsync(String name, ThrowingRunnable work) {
+        Thread t = new Thread(() -> {
+            try {
+                work.run();
+            } catch (Exception e) {
+                backend.log("err", name + "失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            } finally {
+                asyncTasks.remove(Thread.currentThread());
+            }
+        }, name);
+        asyncTasks.add(t);
+        try {
+            taskPool.execute(t);
+        } catch (RuntimeException e) {
+            asyncTasks.remove(t);
+            throw e;
+        }
+    }
+
     private void apiBrush(HttpExchange ex, Map<String, Object> data) throws IOException {
         String platform = Json.str(data, "platform");
         if (platform.isEmpty()) platform = "zhs";
@@ -160,30 +273,25 @@ public final class ApiServer {
         boolean deep = Boolean.TRUE.equals(data.get("deep"));
         String plat = platform;
         final JSONArray fkeys = keys;
-        new Thread(() -> {
-            try {
-                List<CourseRow> all = backend.courses(plat, deep);
-                List<CourseRow> picked = new ArrayList<>();
-                for (CourseRow r : all) {
-                    if (fkeys.isEmpty() || fkeys.contains(r.key())) picked.add(r);
-                }
-                backend.brush(plat, picked, (name, pct, detail) ->
-                        backend.log("info", "[" + name + "] " + (int) pct + "% " + detail));
-                backend.log("ok", plat + " 刷课任务结束");
-            } catch (Exception e) {
-                backend.log("err", "刷课失败：" + e.getClass().getSimpleName() + ": " + e.getMessage());
+        submitAsync("api-brush", () -> {
+            List<CourseRow> all = backend.courses(plat, deep);
+            List<CourseRow> picked = new ArrayList<>();
+            for (CourseRow r : all) {
+                if (fkeys.isEmpty() || fkeys.contains(r.key())) picked.add(r);
             }
-        }, "api-brush").start();
+            backend.brush(plat, picked, (name, pct, detail) ->
+                    backend.log("info", "[" + name + "] " + (int) pct + "% " + detail));
+            backend.log("ok", plat + " 刷课任务结束");
+        });
         send(ex, 200, map("started", true, "platform", plat));
     }
 
     private void apiHomeworkRun(HttpExchange ex, Map<String, Object> data) throws IOException {
         JSONArray keys = new JSONArray(data.get("keys"));
         final JSONArray fkeys = keys;
-        new Thread(() -> {
-            backend.doHomework(fkeys.strings(), (name, pct, detail) ->
-                    backend.log("info", "[" + name + "] " + (int) pct + "% " + detail));
-        }, "api-homework").start();
+        submitAsync("api-homework", () ->
+                backend.doHomework(fkeys.strings(), (name, pct, detail) ->
+                        backend.log("info", "[" + name + "] " + (int) pct + "% " + detail)));
         send(ex, 200, map("started", true, "count", keys.size()));
     }
 
@@ -201,14 +309,37 @@ public final class ApiServer {
         return out;
     }
 
+    /** Origin 头存在时必须精确匹配绑定的回环端口；缺省放行本地非浏览器客户端；"null" 拒绝。 */
+    private boolean allowedOrigin(HttpExchange ex) {
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        if (origin == null || origin.isEmpty()) return true;
+        try {
+            URI u = URI.create(origin);
+            if (!"http".equalsIgnoreCase(u.getScheme())) return false;
+            String host = u.getHost();
+            if (!"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host)) return false;
+            return u.getPort() == port;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void send(HttpExchange ex, int status, Object payload) throws IOException {
         byte[] body = Json.stringify(payload).getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        String origin = ex.getRequestHeaders().getFirst("Origin");
+        if (allowedOrigin(ex) && origin != null && !origin.isEmpty()) {
+            ex.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
+            ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        }
         ex.sendResponseHeaders(status, body.length);
         try (OutputStream os = ex.getResponseBody()) { os.write(body); }
+    }
+
+    /** 500 响应统一脱敏：只回固定文案，不泄露异常类型/消息（细节仅写日志）。 */
+    static String sanitizedErrorMessage(Exception e) {
+        return "internal server error";
     }
 
     static Map<String, Object> map(Object... kv) {

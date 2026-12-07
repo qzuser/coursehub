@@ -20,9 +20,16 @@ public final class CxLogin {
     private static final String AES_KEY = "u2oh6Vu^HWe4_AES";
     private final Backend backend;
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
+    /** 追踪每个 session 的登录任务线程，cancel 时中断；执行体在轮询等待处检查中断。 */
+    private final ConcurrentHashMap<String, Thread> workers = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong SESSION_SEQ = new java.util.concurrent.atomic.AtomicLong();
+    private static final long SESSION_TTL_MS = 30L * 60 * 1000;
+    /** 同时存在的 session 上限：UI 反复点开二维码不能无限堆积线程与内存。 */
+    private static final int MAX_SESSIONS = 16;
 
     public static final class Session {
         public final String id, slug, platform;
+        public final long created = System.currentTimeMillis();
         public volatile String qrBase64 = "", state = "waiting", message = "";
         public Session(String id, String slug, String platform) {
             this.id = id; this.slug = slug; this.platform = platform;
@@ -59,23 +66,70 @@ public final class CxLogin {
         }
     }
 
+    private void cleanExpired() {
+        long now = System.currentTimeMillis();
+        for (var e : sessions.entrySet()) {
+            if (now - e.getValue().created > SESSION_TTL_MS) purge(e.getKey());
+        }
+    }
+
+    /** 终止并移除一个 session；中断轮询等待，让登录任务尽快退出。 */
+    private void purge(String id) {
+        Session removed = sessions.remove(id);
+        Thread worker = workers.remove(id);
+        if (worker != null) worker.interrupt();
+        if (removed != null) removed.state = "expired";
+    }
+
+    /** 取消登录会话（供 UI 关闭二维码弹窗时调用）；幂等。 */
+    public void cancel(String id) {
+        if (id == null || id.isEmpty()) return;
+        cleanExpired();
+        purge(id);
+    }
+
     /** 发起二维码登录，返回带二维码的 session。 */
     public Session startQr(String slug) {
-        String id = "CXQ" + System.currentTimeMillis() + "-" + (int)(Math.random()*1000);
+        cleanExpired();
+        // 达到上限时淘汰最老的会话（先取消其任务），保证 session 数量有界。
+        while (sessions.size() >= MAX_SESSIONS) {
+            String oldest = null;
+            long min = Long.MAX_VALUE;
+            for (var e : sessions.entrySet()) {
+                if (e.getValue().created < min) { min = e.getValue().created; oldest = e.getKey(); }
+            }
+            if (oldest == null) break;
+            purge(oldest);
+        }
+        String id = "CXQ" + SESSION_SEQ.incrementAndGet();
         Session s = new Session(id, slug, "chaoxing");
         sessions.put(id, s);
-        new Thread(() -> runQr(s), "cx-qr-" + id).start();
+        Thread worker = new Thread(() -> {
+            try {
+                runQr(s);
+            } finally {
+                workers.remove(id);
+            }
+        }, "cx-qr-" + id);
+        worker.setDaemon(true);
+        workers.put(id, worker);
+        worker.start();
+        // 等二维码就绪（最多 8 秒）
         for (int i = 0; i < 80 && s.qrBase64.isEmpty() && s.state.equals("waiting"); i++) {
             try { Thread.sleep(100); } catch (InterruptedException e) { break; }
         }
         return s;
     }
 
-    public Session poll(String id) { return sessions.get(id); }
+    public Session poll(String id) {
+        cleanExpired();
+        return sessions.get(id);
+    }
 
     private void runQr(Session s) {
         Http http = new Http();
         try {
+            if (Thread.currentThread().isInterrupted()) return;
             // 1) 登录页拿 uuid + enc
             Http.Resp page = http.get(PASSPORT + "/login?fid=-1&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com");
             String uuid = extractInput(page.body(), "uuid");
@@ -85,7 +139,12 @@ public final class CxLogin {
             fetchQr(http, s, uuid);
             // 3) 轮询 getauthstatus/v2（3s × 50）
             for (int i = 0; i < 50; i++) {
-                Thread.sleep(3000);
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
                 String form = "enc=" + enc(enc) + "&uuid=" + enc(uuid)
                         + "&doubleFactorLogin=0&forbidotherlogin=0";
                 Http.Resp r = http.postForm(PASSPORT + "/getauthstatus/v2", form,
@@ -123,23 +182,22 @@ public final class CxLogin {
     }
 
     private void fetchQr(Http http, Session s, String uuid) throws Exception {
-        Http.Resp img = http.get(PASSPORT + "/createqr?uuid=" + enc(uuid) + "&fid=-1");
-        if (img.status() == 200 && img.body() != null) {
-            // 图片是二进制，Http 返回 String 会乱码——改用直接读字节
-            byte[] bytes = fetchBytes(PASSPORT + "/createqr?uuid=" + enc(uuid) + "&fid=-1", http);
-            s.qrBase64 = Base64.getEncoder().encodeToString(bytes);
-            Path png = backend.profiles().profilesDir().resolve(s.slug).resolve("state").resolve("qrcode_cx.png");
-            Files.createDirectories(png.getParent());
-            Files.write(png, bytes);
-        }
+        // 图片是二进制，直接按字节读取（复用 http 的 cookie）
+        byte[] bytes = fetchBytes(PASSPORT + "/createqr?uuid=" + enc(uuid) + "&fid=-1", http);
+        s.qrBase64 = Base64.getEncoder().encodeToString(bytes);
+        Path png = backend.profiles().profilesDir().resolve(s.slug).resolve("state").resolve("qrcode_cx.png");
+        Files.createDirectories(png.getParent());
+        Files.write(png, bytes);
     }
 
     private byte[] fetchBytes(String url, Http http) throws IOException {
-        // 复用 http 的 cookie：用 Http 的 cookieHeader
+        // 复用 http 的 cookie：用 Http 的 cookieHeader；必须设有限超时防止挂死。
         var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                .timeout(java.time.Duration.ofSeconds(10))
                 .header("User-Agent", "Mozilla/5.0")
                 .header("Cookie", http.cookieHeader()).GET().build();
-        var client = java.net.http.HttpClient.newHttpClient();
+        var client = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(java.time.Duration.ofSeconds(10)).build();
         try {
             var resp = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
             return resp.body();

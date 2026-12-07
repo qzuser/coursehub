@@ -7,15 +7,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** 轻量 HTTP 客户端：带 cookie jar、统一 UA，对应 Python 的 httpx.Client。 */
 public final class Http {
     private final HttpClient client;
     private final HttpClient noRedirectClient;
-    private final Map<String, String> cookies = new LinkedHashMap<>();
+    private final Map<String, String> cookies = new ConcurrentHashMap<>();
     private static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -53,9 +53,12 @@ public final class Http {
     private String cookieHeader(boolean force) {
         if (cookies.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
-        for (var e : cookies.entrySet()) {
+        // 并发容器中 entrySet 顺序不稳定；按名字排序保证 header 确定性。
+        List<String> names = new ArrayList<>(cookies.keySet());
+        java.util.Collections.sort(names);
+        for (String name : names) {
             if (!sb.isEmpty()) sb.append("; ");
-            sb.append(e.getKey()).append('=').append(e.getValue());
+            sb.append(name).append('=').append(cookies.get(name));
         }
         return sb.toString();
     }

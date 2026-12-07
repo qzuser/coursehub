@@ -15,6 +15,7 @@ const PAGES = [
   ['courses','课程','▤','三平台课程与章节进度'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
+  ['settings','设置','⚙','刷课参数与外观偏好'],
   ['logs','日志','≡','运行记录'],
 ];
 
@@ -37,24 +38,33 @@ function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, v
 function getFilter(name, def){ try{ const v=localStorage.getItem('ch-filter-'+name); return v===null?def:v; }catch(e){return def} }
 
 const $ = id => document.getElementById(id);
-const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// js：把值安全地嵌入 inline onclick/onchange 的 JS 字符串上下文。
+// " 编码为 &quot; 避免提前闭合 HTML 属性；HTML 解析时再还原为 JS 字符串分隔符。
+const js = s => JSON.stringify(String(s??'')).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026').replace(/"/g,'&quot;');
 async function api(path, opts){
   try{
     const r = await fetch(API+path, opts);
-    return await r.json();
+    const body = await r.text();
+    let data;
+    try{ data = body ? JSON.parse(body) : {}; }
+    catch(e){ throw new Error('响应不是 JSON（HTTP '+r.status+'）'); }
+    if(!r.ok) throw new Error(data.error || data.message || ('HTTP '+r.status));
+    return data;
   }catch(e){ toast('请求失败：'+e.message); return {error:e.message}; }
 }
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2400); }
+const qrSrc = b64 => String(b64||'').startsWith('data:') ? b64 : 'data:image/png;base64,'+b64;
 function post(path,data){ return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})}); }
 
 function renderNav(){
-  $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go('${k}')"><span class="ic">${ic}</span><span>${t}</span></button>`).join('');
+  $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${ic}</span><span>${t}</span></button>`).join('');
   const p = PAGES.find(x=>x[0]===current);
   $('title').textContent = p[1]; $('subtitle').textContent = p[3];
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,settings:pageSettings,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -65,7 +75,6 @@ function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar)
 }
 
 /* ---------- 总览 ---------- */
-let DASH_LI={};
 async function pageDashboard(){
   $('content').innerHTML=`<div class="grid g2" id="metrics"></div><div class="section" id="dash2"></div>`;
   const [tq,ac]=await Promise.all([api('/api/tasks'),api('/api/accounts')]);
@@ -100,22 +109,27 @@ async function pagePlatforms(){
   renderPlatCards();
 }
 async function renderPlatCards(){
-  // 若无验证缓存，先用 /api/accounts 的 bool 状态
   let statusMap={};
   if(PLAT_STATUS.length) for(const r of PLAT_STATUS) statusMap[r.slug]=r;
   const cards=ACCOUNTS.map(a=>{
-    const st=statusMap[a.slug]||{};
-    const badge=(v,valid)=>`<span class="tag ${valid?(v==='VALID'?'ok':v==='EXPIRED'?'err':''):(v?'ok':'warn')}">${valid?STATE_LABEL[v]||v:(v?'已登录':'未登录')}</span>`;
+    const st=statusMap[a.slug]||a;
+    const badge=(v,persisted)=>{
+      if(persisted){
+        const cls=v==='VALID'?'ok':v==='EXPIRED'?'err':v==='ERROR'?'err':'warn';
+        return `<span class="tag ${cls}">${STATE_LABEL[v]||v}</span>`;
+      }
+      return `<span class="tag ${v?'ok':'warn'}">${v?'已登录（未刷新）':'未登录'}</span>`;
+    };
     const row=(key,n)=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-      <span>${n}</span><div class="row" style="gap:8px">${badge(st[key],!!st[key])}
-      <button class="btn sm" onclick="openLogin('${key}','${n}','${esc(a.slug)}')">登录</button></div></div>`;
+      <span>${n}</span><div class="row" style="gap:8px">${badge(st[key],!!statusMap[a.slug])}
+      <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
     return `<div class="card"><div class="row spread">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
       <div class="row" style="gap:6px">
-        ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount('${esc(a.slug)}')">切换</button>`}
-        <button class="btn sm" onclick="refreshAccount('${esc(a.slug)}')" title="刷新该账号三平台状态">刷新</button>
-        <button class="btn sm danger" onclick="deleteAccount('${esc(a.slug)}')" title="删除账号">删</button>
+        ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
+        <button class="btn sm" onclick="refreshAccount(${js(a.slug)})" title="刷新该账号三平台状态">刷新</button>
+        <button class="btn sm danger" onclick="deleteAccount(${js(a.slug)})" title="删除账号">删</button>
       </div></div>
       ${row('zhs','智慧树')}${row('icve','智慧职教')}${row('chaoxing','学习通')}</div>`;
   }).join('');
@@ -123,15 +137,16 @@ async function renderPlatCards(){
 }
 const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
 function refreshAccount(slug){
-  // 刷新该账号三平台状态（触发一次该档案的登录态探测）
-  api('/api/accounts').then(()=>{
-    // 简单做法：切到该账号跑一次 verifyOne 逻辑——用 verify API 拿全部再过滤
-    api('/api/accounts/verify').then(d=>{
-      PLAT_STATUS=d.items||[];
-      renderPlatCards();
-      toast('已刷新 '+slug+' 的状态');
-    });
+  api('/api/accounts/verify?account='+encodeURIComponent(slug)).then(d=>{
+    PLAT_STATUS=mergePlatformStatus(PLAT_STATUS,d.items||[]);
+    renderPlatCards();
+    toast('已刷新 '+slug+' 的状态');
   });
+}
+function mergePlatformStatus(oldItems,newItems){
+  const m={}; for(const r of (oldItems||[])) m[r.slug]=r;
+  for(const r of (newItems||[])) m[r.slug]=r;
+  return Object.values(m);
 }
 async function switchAccount(slug){
   await post('/api/accounts/switch',{slug});
@@ -153,8 +168,9 @@ async function newAccountPrompt(){
 async function verifyAllAccounts(){
   const btn=$('verifyBtn'); if(btn){btn.disabled=true;btn.textContent='验证中…';}
   const d=await api('/api/accounts/verify');
-  PLAT_STATUS=d.items||[];
   if(btn){btn.disabled=false;btn.textContent='验证所有账号状态';}
+  await loadAccounts();
+  PLAT_STATUS=mergePlatformStatus(PLAT_STATUS,d.items||[]);
   if(current==='platforms') renderPlatCards();
   toast('验证完成');
 }
@@ -186,17 +202,21 @@ function cxTab(t){
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
   if(!d.id){ toast('二维码生成失败'); return; }
-  if(d.qr) $('lmQr').src='data:image/png;base64,'+d.qr;
+  if(d.qr) $('lmQr').src=qrSrc(d.qr);
   if(window._qrTimer) clearInterval(window._qrTimer);
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
     $('lmMsg').textContent=st.message||st.state;
-    if(st.qr && !$('lmQr').src) $('lmQr').src='data:image/png;base64,'+st.qr;
-    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refresh();},800); }
+    if(st.qr && !$('lmQr').src) $('lmQr').src=qrSrc(st.qr);
+    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refreshAfterLogin();},800); }
     else if(st.state==='failed'||st.state==='expired'){ clearInterval(window._qrTimer); toast(st.message); }
   },1200);
 }
 function startCxQr(){ startQr('chaoxing'); }
+async function refreshAfterLogin(){
+  try { await api('/api/accounts/verify'); } catch(e) {}
+  await refresh();
+}
 async function doCxPwd(){
   const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
   toast(d.message||''); if(d.ok){ closeLogin(); refresh(); }
@@ -254,11 +274,12 @@ function renderCoursesLocal(){
     ${rows.map(r=>`<tr><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
     <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
     <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td><button class="btn sm" onclick="queueBrush('${esc(r.platform)}','${esc(r.key)}','${esc(r.name)}')">刷课</button></td></tr>`).join('')}
+    <td><button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)})">刷课</button></td></tr>`).join('')}
   </tbody></table>`;
 }
 async function queueBrush(plat,key,name){
-  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],account:pageAcc('courses')});
+  const row=COURSE_ROWS.find(r=>r.platform===plat && r.key===key);
+  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],courses:row?[row]:[],account:pageAcc('courses')});
   toast(d.task_id?'已加入队列：'+d.task_id:'提交失败'); go('tasks');
 }
 
@@ -343,17 +364,39 @@ async function renderTasks(){
   ${rows.map(t=>`<tr><td>${esc(t.name)}</td><td><span class="tag">${esc(t.type||t.action||'-')}</span></td><td class="muted">${esc(t.account||'当前')}</td>
    <td><div class="row"><div class="bar" style="flex:1"><i style="width:${t.progress||0}%"></i></div><span class="small muted">${t.progress||0}%</span></div></td>
    <td><span class="tag ${t.status==='done'?'ok':t.status==='failed'?'err':t.status==='running'?'hi':''}">${esc(t.status)}</span><div class="small muted">${esc(t.message||'')}</div></td>
-   <td>${['queued','running'].includes(t.status)?`<button class="btn sm danger" onclick="cancelTask('${t.id}')">取消</button>`:''}</td></tr>`).join('')}</tbody></table>`;
+   <td>${['queued','running'].includes(t.status)?`<button class="btn sm danger" onclick="cancelTask(${js(t.id)})">取消</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }
 async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已取消'); refresh(); }
 
 /* ---------- 日志 ---------- */
 async function pageLogs(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>运行日志</h3><span class="spacer"></span><button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="refresh()">↻</button></div><div class="logbox" id="logBox"></div></div>`;
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>运行日志</h3><span class="spacer"></span><button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="pageLogs()">↻</button></div><div class="logbox" id="logBox"></div></div>`;
   const d=await api('/api/logs'); const rows=d.logs||[];
+  window._logNext=d.next||0;
   $('logBox').innerHTML=rows.length?rows.map(l=>`<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span><span>${esc(l.message)}</span></div>`).join(''):'<div class="empty">暂无日志</div>';
 }
 async function clearLogs(){ await post('/api/logs/clear',{}); refresh(); }
+
+/* ---------- 设置 ---------- */
+async function pageSettings(){
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">刷课设置</h3><span class="spacer"></span><button class="btn sm primary" onclick="saveWebSettings()">保存</button></div>
+    <div class="desc" style="margin-top:8px">设置写入当前账号的 config.ini，后续刷课与作业读取。</div>
+    <div id="settingRows" class="row wrap" style="gap:12px;margin-top:14px"></div></div>`;
+  $('settingRows').innerHTML=`<label>智慧树并发 <input id="setZhJobs" type="number" min="1" max="1" value="1"></label>
+    <label>智慧树倍速 <input id="setZhSpeed" type="number" min="1" max="100" value="4"></label>
+    <label>学习通并发 <input id="setCxJobs" type="number" min="4" max="8" value="4"></label>
+    <label><input id="setRequireAll" type="checkbox" checked> 题库门禁</label>
+    <label><input id="setTiku" type="checkbox" checked> 启用题库</label>`;
+}
+async function saveWebSettings(){
+  const d=await post('/api/settings',{
+    account: selectedAccount||'default',
+    zhs_jobs: Number($('setZhJobs').value), zhs_speed: Number($('setZhSpeed').value),
+    chaoxing_jobs: Number($('setCxJobs').value),
+    require_all: $('setRequireAll').checked, tiku_enabled: $('setTiku').checked
+  });
+  toast(d.ok?'设置已保存':'保存失败');
+}
 
 /* ---------- 主题 ---------- */
 function initTheme(){ const t=localStorage.getItem('ch-theme')||'dark'; document.documentElement.dataset.theme=t; }

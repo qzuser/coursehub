@@ -109,10 +109,10 @@ class Worker:
             self._ctx_cache[rac_id] = local
         return local
 
-    def play(self, task: Any) -> None:
+    def play(self, task: Any, should_stop: Any = None) -> None:
         if getattr(task, "kind", "zhidao") == "ai":
             self._ensure_ai()
-            self._play_ai(task)
+            self._play_ai(task, should_stop)
             return
         self._ensure()
         ctx = self._ctx(task.rac_id)
@@ -130,7 +130,7 @@ class Worker:
         self._ai_mgr = AiCourseManager(self._session)
         self._ai_player = AiVideoPlayer(self._session, speed=self._settings.speed)
 
-    def _play_ai(self, task: Any) -> None:
+    def _play_ai(self, task: Any, should_stop: Any = None) -> None:
         """刷一个知识点下的所有「学习资料」：文本/PPT 直接标记完成，视频照常播"""
         from .console import set_status
         from .courses import AI_RES_VIDEO, classify_ai_resource
@@ -149,6 +149,8 @@ class Worker:
         slot = threading.current_thread().name.rsplit("_", 1)[-1]
         tag = f"W{int(slot) + 1}" if slot.isdigit() else "W0"
         for i, resource in enumerate(todo):
+            if should_stop is not None and should_stop():
+                return
             detail = resource.resources_detail
             kind = classify_ai_resource(detail)
             set_status(tag, label=f"{task.name[:8]}·{kind}", state="mat  ", pct=i / total * 100)
@@ -182,8 +184,12 @@ def run_tasks(
     jobs: int,
     ctx_cache: dict[str, Any] | None = None,
     on_task: Any = None,
+    stop_event: threading.Event | None = None,
 ) -> RunSummary:
-    """按 jobs 并发执行视频任务"""
+    """按 jobs 并发执行视频任务
+
+    stop_event 由调用方（UI 的停止按钮）传入；不传则自建一个。
+    """
     summary = RunSummary(total=len(tasks))
     if not tasks:
         return summary
@@ -213,7 +219,13 @@ def run_tasks(
     for t in tasks:
         task_q.put(t)
 
-    stop_event = threading.Event()
+    if stop_event is None:
+        stop_event = threading.Event()
+    internal_stop = threading.Event()
+
+    def should_stop() -> bool:
+        return stop_event.is_set() or internal_stop.is_set()
+
     deadline = (time.time() + settings.limit * 60) if settings.limit else 0.0
     results: list[TaskOutcome] = []
     res_lock = threading.Lock()
@@ -240,11 +252,11 @@ def run_tasks(
         # 错峰启动：几个线程同时开播、同时上报心跳，最容易被判成"多窗口观看"（-10/-12）
         if settings.stagger and worker_no > 1:
             time.sleep(settings.stagger * (worker_no - 1))
-        while not stop_event.is_set():
+        while not should_stop():
             if deadline and time.time() > deadline:
                 if not stop_reason["text"]:
                     stop_reason["text"] = f"达到时间上限（{settings.limit} 分钟）"
-                stop_event.set()
+                internal_stop.set()
                 break
             try:
                 task = task_q.get_nowait()
@@ -256,7 +268,7 @@ def run_tasks(
             if quota.exhausted():
                 if not stop_reason["text"]:
                     stop_reason["text"] = f"到了每日上限（{settings.max_per_day} 条），明天再说"
-                stop_event.set()
+                internal_stop.set()
                 break
 
             # 拿这条视频的总时长（给状态行算「当前秒/总秒」）
@@ -280,7 +292,7 @@ def run_tasks(
             started = time.time()
             try:
                 with gov.slot():
-                    w.play(task)
+                    w.play(task, should_stop)
                 elapsed = time.time() - started
                 record(TaskOutcome(task, "ok", "", elapsed))
                 gov.note_ok()
@@ -310,12 +322,12 @@ def run_tasks(
                         "    或者一条命令全自动：zhs-multi.bat unblock -c 1 --auto --then-run -j 2"
                     )
                     record(TaskOutcome(task, "stopped", msg, elapsed))
-                    stop_event.set()
+                    internal_stop.set()
                     break
                 if kind == "TimeLimitExceeded":
                     stop_reason["text"] = "平台学习时长上限（-9）"
                     record(TaskOutcome(task, "stopped", msg, elapsed))
-                    stop_event.set()
+                    internal_stop.set()
                     break
                 if "-10" in msg or "多窗口" in msg:
                     # 平台说"疑是多窗口观看"：别硬顶，压并发、拉长间隔
@@ -333,7 +345,7 @@ def run_tasks(
                     do_rest = bool(
                         settings.rest_every
                         and rest_done >= settings.rest_every
-                        and not stop_event.is_set()
+                        and not should_stop()
                         and not task_q.empty()
                     )
                     if do_rest:
@@ -366,18 +378,18 @@ def run_tasks(
 
     # 失败的单线程补跑一次（网络抖动、临时 5xx、抢不到令牌）
     retry_tasks = [o.task for o in results if o.status == "fail"]
-    if retry_tasks and not stop_event.is_set():
+    if retry_tasks and not should_stop():
         say()
         info(f"补跑 {len(retry_tasks)} 个失败任务（单线程，慢一点但稳）")
         rw = Worker(settings, cookies, ctx_cache)
         for task in retry_tasks:
-            if stop_event.is_set():
+            if should_stop():
                 break
             set_status("W1", label=task.name[:16], state="retry", pct=0,
                        course=task.course_label)
             started = time.time()
             try:
-                rw.play(task)
+                rw.play(task, should_stop)
                 record(TaskOutcome(task, "ok", "补跑成功", time.time() - started))
                 ok(f"补跑成功：{task.name}")
             except Exception as exc:  # noqa: BLE001
@@ -389,7 +401,7 @@ def run_tasks(
                     stop_reason["text"] = (
                         "平台要求验证码（-12）" if kind == "CaptchaRequired" else "学习时长上限（-9）"
                     )
-                    stop_event.set()
+                    internal_stop.set()
                     break
             finally:
                 clear_status("W1")
@@ -420,6 +432,7 @@ def run_courses(
     with_homework: bool = False,
     auto_unblock: bool = False,
     on_task: Any = None,
+    stop_event: threading.Event | None = None,
 ) -> int:
     """选课 → 展开任务 → 并发执行（→ 可选作业）"""
     from .courses import collect_ai_tasks, collect_video_tasks
@@ -431,7 +444,13 @@ def run_courses(
     ctx_cache: dict[str, Any] = {}
     polymas_entries: list[Any] = []
     hike_entries: list[Any] = []
+
+    def user_stopped() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
+
     for entry in selected:
+        if user_stopped():
+            break
         if getattr(entry, "kind", "") == "polymas":
             polymas_entries.append(entry)
             continue
@@ -439,6 +458,8 @@ def run_courses(
             info(f"展开智慧课程：{entry.label} …")
             try:
                 ai_tasks = collect_ai_tasks(entry, session)
+                if user_stopped():
+                    break
             except Exception as exc:  # noqa: BLE001
                 err(f"读取知识点失败：{entry.label} — {exc}")
                 continue
@@ -464,6 +485,8 @@ def run_courses(
             ctx = ZhidaoCourseManager(session).get_context(entry.rac_id)
             ctx_cache[entry.rac_id] = ctx
             tasks = collect_video_tasks(entry, session, ctx)
+            if user_stopped():
+                break
         except Exception as exc:
             err(f"读取章节失败：{entry.label} — {exc}")
             continue
@@ -504,6 +527,7 @@ def run_courses(
                 polymas_entries,
                 uuid=str(getattr(session, "uuid", "") or ""),
                 dry_run=True,
+                stop_event=stop_event,
             )
         if hike_entries:
             say()
@@ -525,6 +549,7 @@ def run_courses(
             uuid=str(getattr(session, "uuid", "") or ""),
             dry_run=False,
             force=bool(settings.force),
+            stop_event=stop_event,
         )
     else:
         poly_stats = {}
@@ -538,7 +563,8 @@ def run_courses(
         ok("全部任务已完成，无需处理")
     else:
         with dashboard(settings.dashboard):
-            summary = run_tasks(settings, cookies, pending, jobs, ctx_cache, on_task=on_task)
+            summary = run_tasks(settings, cookies, pending, jobs, ctx_cache,
+                                on_task=on_task, stop_event=stop_event)
         _print_summary(summary)
         try:
             path = save_run_report(settings, summary)
@@ -570,15 +596,16 @@ def run_courses(
                     jobs=jobs,
                     with_homework=with_homework,
                     auto_unblock=False,
+                    stop_event=stop_event,
                 )
             err("验证码没解除，本轮结束")
             return 3
 
-    if hike_entries:
-        _run_hike(settings, session, hike_entries)
+    if hike_entries and not user_stopped():
+        _run_hike(settings, session, hike_entries, stop_event=stop_event)
 
-    if with_homework:
-        _run_homework(settings, session, selected)
+    if with_homework and not user_stopped():
+        _run_homework(settings, session, selected, stop_event=stop_event)
 
     # 被平台拦停（验证码 / 时长上限）时给个非 0 退出码，方便脚本判断
     if summary is not None and summary.stopped and (
@@ -602,7 +629,8 @@ def _hike_leaves(nodes, depth: int = 0):
     return out
 
 
-def _run_hike(settings: AppSettings, session: Any, entries: list[Any]) -> None:
+def _run_hike(settings: AppSettings, session: Any, entries: list[Any],
+              stop_event: threading.Event | None = None) -> None:
     """Hike 课程：整门串行刷
 
     两个坑（2026-11-23 实测）：
@@ -626,6 +654,8 @@ def _run_hike(settings: AppSettings, session: Any, entries: list[Any]) -> None:
     info(f"Hike 课程 {len(entries)} 门，串行处理（这类课不支持并发）")
 
     for entry in entries:
+        if stop_event is not None and stop_event.is_set():
+            return
         info(f"展开 Hike 课程：{entry.label} …")
         try:
             root = hike_patch.tree(session, entry.course_id)
@@ -654,6 +684,8 @@ def _run_hike(settings: AppSettings, session: Any, entries: list[Any]) -> None:
 
         ok_n = skip_n = fail_n = 0
         for idx, node in enumerate(leaves, 1):
+            if stop_event is not None and stop_event.is_set():
+                return
             tt = node.total_time or 0
             st = node.study_time or 0
             fid = node.file_id or node.id
@@ -753,7 +785,8 @@ def _print_summary(summary: RunSummary) -> None:
 
 
 def _run_homework(settings: AppSettings, session: Any, selected: list[Any],
-                  on_progress: Any = None) -> None:
+                  on_progress: Any = None,
+                  stop_event: threading.Event | None = None) -> None:
     """做章节作业/测验
 
     行为受 `[homework] require_all` 控制：
@@ -794,6 +827,8 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any],
     total_ok = total_skip = total_fail = 0
 
     for entry in selected:
+        if stop_event is not None and stop_event.is_set():
+            return
         if entry.kind != "zhidao" or not entry.recruit_id:
             continue
         info(f"  {entry.label}（recruitId={entry.recruit_id}）")
@@ -817,6 +852,8 @@ def _run_homework(settings: AppSettings, session: Any, selected: list[Any],
         _notify(f"{entry.label}：开始", done_n, total_n, f"共 {total_n} 份作业")
 
         for item in pending:
+            if stop_event is not None and stop_event.is_set():
+                return
             name = getattr(item, "exam_name", "?")
             _notify(name, done_n, total_n, "正在查题库…")
             if bank is not None:

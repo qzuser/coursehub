@@ -124,11 +124,22 @@ public final class Json {
             case '{' -> object();
             case '[' -> array();
             case '"' -> string();
-            case 't' -> { i += 4; yield Boolean.TRUE; }
-            case 'f' -> { i += 5; yield Boolean.FALSE; }
-            case 'n' -> { i += 4; yield null; }
+            case 't' -> { literal("true"); yield Boolean.TRUE; }
+            case 'f' -> { literal("false"); yield Boolean.FALSE; }
+            case 'n' -> { literal("null"); yield null; }
             default -> number();
         };
+    }
+
+    private void literal(String word) {
+        if (!s.startsWith(word, i)) throw new IllegalArgumentException("非法 JSON 字面量 @" + i);
+        i += word.length();
+        if (i < s.length()) {
+            char c = s.charAt(i);
+            // 字面量后必须是 JSON 结构分隔符/空白，trueX 这类不能吞掉 X 当 true
+            if (c != ',' && c != '}' && c != ']' && !Character.isWhitespace(c))
+                throw new IllegalArgumentException("非法 JSON 字面量后缀 @" + i);
+        }
     }
 
     private Map<String, Object> object() {
@@ -197,8 +208,13 @@ public final class Json {
 
     private Number number() {
         int start = i;
+        ws(); // 跳过值前面的空白，避免把空白当成数字起始位置
         while (i < s.length() && (Character.isDigit(s.charAt(i))
                 || "+-.eE".indexOf(s.charAt(i)) >= 0)) i++;
+        if (i == start) { // 非法字符：推进一格，避免死循环/原地卡住
+            i++;
+            return 0;
+        }
         String n = s.substring(start, i);
         try {
             if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.parseDouble(n);

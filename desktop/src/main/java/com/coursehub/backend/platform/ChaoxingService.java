@@ -350,9 +350,6 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
     @Override
     public void brush(List<CourseRow> rows, ProgressFn cb) throws Exception {
         reloadCookies();
-        BrushProfile prof = BrushProfile.of("chaoxing");
-        int jobs = prof.jobs(backend.configSafe());
-        backend.log("info", "学习通刷课：并发 " + jobs + "，倍速固定 1.0");
         int donePoints = 0, totalPoints = 0;
         for (CourseRow row : rows) {
             CourseInfo ci0 = findInfo(row.key());
@@ -384,8 +381,14 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
     }
 
     private static boolean isLoginPage(String html) {
-        String l = html.toLowerCase();
-        return html.contains("passport2.chaoxing.com") || l.contains("login");
+        String l = html.toLowerCase(java.util.Locale.ROOT);
+        // 精确匹配登录页标记；裸 "login" 会误伤课程页里的 JavaScript / 链接。
+        return html.contains("passport2.chaoxing.com")
+                || l.contains("id=\"login\"")
+                || l.contains("class=\"login")
+                || l.contains("/fanyalogin")
+                || l.contains("name=\"uname\"")
+                || l.contains("name=\"password\"");
     }
 
     /** 解析 courselistdata 返回的 HTML：div.course。 */

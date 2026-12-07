@@ -1,4 +1,4 @@
-# CourseHub 桌面版打包脚本（一键重建 dist）
+﻿# CourseHub 桌面版打包脚本（一键重建 dist）
 # 用法：右键"使用 PowerShell 运行"，或 powershell -ExecutionPolicy Bypass -File 打包.ps1
 $ErrorActionPreference = 'Stop'
 $env:JAVA_HOME = 'D:\Java\jdk-21'

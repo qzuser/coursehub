@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -64,6 +65,9 @@ public final class Config {
 
     private final Path path;
 
+    /** Serialize read-modify-write of the ini file so concurrent set() calls cannot lose each other's keys. */
+    private static final Object WRITE_LOCK = new Object();
+
     public Config(Path path) {
         this.path = path;
     }
@@ -111,43 +115,68 @@ public final class Config {
 
     /** 逐行替换某个键值，保留注释和段顺序。 */
     public void set(String section, String key, String value) throws IOException {
-        ensure();
-        String[] lines = Profiles.read(path).split("\\R", -1);
-        String sec = "";
-        boolean done = false;
-        for (int i = 0; i < lines.length; i++) {
-            String s = lines[i].trim();
-            if (s.startsWith("[") && s.endsWith("]")) {
-                sec = s.substring(1, s.length() - 1).trim().toLowerCase();
-                continue;
+        synchronized (WRITE_LOCK) {
+            ensure();
+            String[] lines = Profiles.read(path).split("\\R", -1);
+            String sec = "";
+            boolean done = false;
+            for (int i = 0; i < lines.length; i++) {
+                String s = lines[i].trim();
+                if (s.startsWith("[") && s.endsWith("]")) {
+                    sec = s.substring(1, s.length() - 1).trim().toLowerCase();
+                    continue;
+                }
+                if (s.startsWith(";") || s.startsWith("#") || !s.contains("=")) continue;
+                String originalKey = s.split("=", 2)[0].trim();
+                String k = originalKey.toLowerCase();
+                if (sec.equals(section.toLowerCase()) && k.equals(key.toLowerCase())) {
+                    lines[i] = originalKey + " = " + value;
+                    done = true;
+                }
             }
-            if (s.startsWith(";") || s.startsWith("#") || !s.contains("=")) continue;
-            String k = s.split("=", 2)[0].trim().toLowerCase();
-            if (sec.equals(section.toLowerCase()) && k.equals(key.toLowerCase())) {
-                lines[i] = k + " = " + value;
-                done = true;
-            }
-        }
-        if (!done) {
-            // 追加到对应段（没有段就新建）
-            boolean hasSec = false;
-            for (String l : lines) {
-                if (l.trim().equalsIgnoreCase("[" + section + "]")) { hasSec = true; break; }
-            }
-            String[] out;
-            if (!hasSec) {
-                out = new String[lines.length + 2];
-                System.arraycopy(lines, 0, out, 0, lines.length);
-                out[lines.length] = "";
-                out[lines.length + 1] = "[" + section + "]";
+            if (!done) {
+                // 追加到对应段（没有段就新建）
+                int nextSec = -1;
+                boolean hasSec = false;
+                for (int i = 0; i < lines.length; i++) {
+                    String s = lines[i].trim();
+                    if (!s.startsWith("[") || !s.endsWith("]")) continue;
+                    if (s.substring(1, s.length() - 1).trim().equalsIgnoreCase(section)) {
+                        hasSec = true;
+                    } else if (hasSec) {
+                        nextSec = i; // 下一个段标题：新键必须插在它之前
+                        break;
+                    }
+                }
+                String[] out;
+                if (!hasSec) {
+                    out = new String[lines.length + 2];
+                    System.arraycopy(lines, 0, out, 0, lines.length);
+                    // 没有该段：追加到文件末尾，键放在段标题之后
+                    out[lines.length] = "[" + section + "]";
+                    out[lines.length + 1] = key + " = " + value;
+                } else {
+                    // 段已存在但键不存在：插到下一个段之前（本段最后），没有下一段才追加到 EOF。
+                    int insertAt = nextSec >= 0 ? nextSec : lines.length;
+                    out = new String[lines.length + 1];
+                    System.arraycopy(lines, 0, out, 0, insertAt);
+                    out[insertAt] = key + " = " + value;
+                    System.arraycopy(lines, insertAt, out, insertAt + 1, lines.length - insertAt);
+                }
                 lines = out;
             }
-            out = new String[lines.length + 1];
-            System.arraycopy(lines, 0, out, 0, lines.length);
-            out[lines.length] = key + " = " + value;
-            lines = out;
+            Path tmp = Files.createTempFile(path.getParent(), ".config-", ".tmp");
+            try {
+                Files.writeString(tmp, String.join("\n", lines), StandardCharsets.UTF_8);
+                try {
+                    Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
         }
-        Files.writeString(path, String.join("\n", lines), StandardCharsets.UTF_8);
     }
 
     private static java.util.Optional<String> getRaw(String text, String section, String key) {

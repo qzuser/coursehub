@@ -3,8 +3,10 @@ package platform
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,30 @@ func cxPctDenom(a, b int) int {
 		return a
 	}
 	return b
+}
+
+var reCxDiagTag = regexp.MustCompile(`(?is)<[^>]+>`)
+
+func cxDiagText(body string) string {
+	s := reCxDiagTag.ReplaceAllString(body, " ")
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		return s[:160]
+	}
+	return s
+}
+
+func cxDiagValue(v string) string {
+	if len(v) > 64 {
+		return v[:64]
+	}
+	return v
+}
+
+func cxBlockedBody(body string) bool {
+	text := cxDiagText(body)
+	return strings.Contains(text, "验证码") || strings.Contains(text, "validate") ||
+		strings.Contains(text, "访问频繁") || strings.Contains(text, "操作频繁")
 }
 
 // videosAllPassed cards 里 video/document/live 是否全部完成（workid 不计）。
@@ -113,6 +139,9 @@ func (s *Chaoxing) getJobs(courseID, clazzID, cpi, pointID string) []cxJob {
 					Type: typ, JobID: jobID, ObjectID: objectID,
 					OtherInfo: core.JStr(card, "otherInfo"), JToken: core.JStr(prop, "jtoken"),
 					MID: core.JStr(prop, "mid"), AID: core.JStr(card, "aid"), PlayTime: play,
+					FaceEnc: core.JStr(prop, "videoFaceCaptureEnc"),
+					AttDur:  core.JStr(card, "attDuration"),
+					AttEnc:  core.JStr(card, "attDurationEnc"),
 				})
 			}
 		}
@@ -129,42 +158,85 @@ func cxEnc(clazzID, userid, jobID, objectID string, playingSec, durationSec int6
 }
 
 // studyVideo ananas/status 拿 dtoken → multimedia/log 上报到 duration。
-func (s *Chaoxing) studyVideo(job cxJob, courseID, clazzID, cpi string) bool {
+func (s *Chaoxing) studyVideo(job cxJob, courseID, clazzID, cpi string, cb func(string, float64, string)) bool {
+	return s.studyVideoWithRetry(job, courseID, clazzID, cpi, 2, cb)
+}
+
+// studyVideoWithRetry 对学习通的 403 风控返回做有限退避重试。
+func (s *Chaoxing) studyVideoWithRetry(job cxJob, courseID, clazzID, cpi string, retries int, cb func(string, float64, string)) bool {
 	fid := s.http.Cookie("fid")
 	if fid == "" {
 		fid = "1024"
-	}
-	st, err := s.http.Get("https://mooc1.chaoxing.com/ananas/status/"+job.ObjectID+"?k="+fid+"&flag=normal", nil)
-	if err != nil {
-		return false
-	}
-	so := core.JObj(core.Parse(st.Body))
-	dtoken := core.JStr(so, "dtoken")
-	duration := int64(core.JNum(so, "duration", 0))
-	if dtoken == "" || duration <= 0 {
-		return false
 	}
 	userid := s.http.Cookie("_uid")
 	if userid == "" {
 		userid = s.http.Cookie("UID")
 	}
-	enc := cxEnc(clazzID, userid, job.JobID, job.ObjectID, duration, duration)
 	rt := "0.9"
 	if m := reRT.FindStringSubmatch(job.OtherInfo); len(m) >= 2 && m[1] == "1" {
 		rt = "1"
 	}
-	u := fmt.Sprintf("https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/%s/%s?clazzId=%s"+
-		"&playingTime=%d&duration=%d&clipTime=0_%d&objectId=%s&otherInfo=%s&courseId=%s"+
-		"&jobid=%s&userid=%s&isdrag=4&view=pc&enc=%s&dtype=Video&rt=%s&_t=%d",
-		cpi, dtoken, clazzID, duration, duration, duration, job.ObjectID, url.QueryEscape(job.OtherInfo),
-		courseID, job.JobID, userid, enc, rt, time.Now().UnixMilli())
-	rr, err := s.http.Get(u, map[string]string{
-		"Referer": "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842",
-	})
-	if err != nil || rr.Status != 200 {
-		return false
+	for attempt := 0; attempt <= retries; attempt++ {
+		st, err := s.http.Get("https://mooc1.chaoxing.com/ananas/status/"+job.ObjectID+"?k="+fid+"&flag=normal", nil)
+		if err != nil {
+			cb("诊断", 0, fmt.Sprintf("视频状态请求失败 jobid=%s：%v", job.JobID, err))
+			return false
+		}
+		so := core.JObj(core.Parse(st.Body))
+		dtoken := core.JStr(so, "dtoken")
+		duration := int64(core.JNum(so, "duration", 0))
+		if dtoken == "" || duration <= 0 {
+			if st.Status == 403 || cxBlockedBody(st.Body) {
+				cb("诊断", 0, fmt.Sprintf("视频状态被拦截 jobid=%s attempt=%d/%d status=%d", job.JobID, attempt+1, retries+1, st.Status))
+				time.Sleep(time.Duration(2+attempt*2) * time.Second)
+				continue
+			}
+			cb("诊断", 0, fmt.Sprintf("视频状态无效 jobid=%s status=%d body=%s", job.JobID, st.Status, cxDiagText(st.Body)))
+			return false
+		}
+		enc := cxEnc(clazzID, userid, job.JobID, job.ObjectID, duration, duration)
+		u := fmt.Sprintf("https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/%s/%s?clazzId=%s"+
+			"&playingTime=%d&duration=%d&clipTime=0_%d&objectId=%s&otherInfo=%s&courseId=%s"+
+			"&jobid=%s&userid=%s&isdrag=4&view=pc&enc=%s&dtype=Video&rt=%s%s&_t=%d",
+			cpi, dtoken, clazzID, duration, duration, duration, job.ObjectID, url.QueryEscape(job.OtherInfo),
+			courseID, job.JobID, userid, enc, rt, videoExtraParams(job), time.Now().UnixMilli())
+		rr, err := s.http.Get(u, map[string]string{
+			"Referer": "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842",
+		})
+		if err != nil || rr.Status != 200 {
+			if rr.Status == 403 || err != nil {
+				cb("诊断", 0, fmt.Sprintf("视频上报被拦截 jobid=%s attempt=%d/%d status=%d err=%v", job.JobID, attempt+1, retries+1, rr.Status, err))
+				time.Sleep(time.Duration(2+attempt*2) * time.Second)
+				continue
+			}
+			cb("诊断", 0, fmt.Sprintf("视频上报失败 jobid=%s status=%d err=%v body=%s", job.JobID, rr.Status, err, cxDiagText(rr.Body)))
+			return false
+		}
+		result := core.JObj(core.Parse(rr.Body))
+		passed := core.JBool(result["isPassed"])
+		cb("诊断", 0, fmt.Sprintf("视频上报 jobid=%s duration=%d rt=%s dtoken=%s isPassed=%t body=%s",
+			job.JobID, duration, rt, cxDiagValue(dtoken), passed, cxDiagText(rr.Body)))
+		return passed
 	}
-	return core.JBool(core.JObj(core.Parse(rr.Body))["isPassed"])
+	return false
+}
+
+// videoExtraParams 对齐上游 video_progress_log：有值才带上，避免破坏旧接口。
+func videoExtraParams(job cxJob) string {
+	var b strings.Builder
+	if job.FaceEnc != "" {
+		b.WriteString("&videoFaceCaptureEnc=")
+		b.WriteString(url.QueryEscape(job.FaceEnc))
+	}
+	if job.AttDur != "" {
+		b.WriteString("&attDuration=")
+		b.WriteString(url.QueryEscape(job.AttDur))
+	}
+	if job.AttEnc != "" {
+		b.WriteString("&attDurationEnc=")
+		b.WriteString(url.QueryEscape(job.AttEnc))
+	}
+	return b.String()
 }
 
 // studySimple 文档/阅读任务：GET 一下即完成。
@@ -191,15 +263,18 @@ func (s *Chaoxing) studySimple(job cxJob, courseID, clazzID, pointID string) boo
 func (s *Chaoxing) Brush(rows []core.CourseRow, cb func(name string, pct float64, detail string)) error {
 	s.reloadCookies()
 	donePoints, totalPoints := 0, 0
+	var errs []error
 	for _, row := range rows {
 		info := s.findInfo(row.Key, row.Extra)
 		if info == nil {
 			cb(row.Name, 100, "跳过：找不到课程信息")
+			errs = append(errs, fmt.Errorf("%s：找不到课程信息", row.Name))
 			continue
 		}
 		points, err := s.cxPoints(info.CourseID, info.ClazzID, info.CPI)
 		if err != nil {
 			cb(row.Name, 100, "章节读取失败："+err.Error())
+			errs = append(errs, fmt.Errorf("%s：章节读取失败：%w", row.Name, err))
 			continue
 		}
 		pending := []cxPoint{}
@@ -217,7 +292,7 @@ func (s *Chaoxing) Brush(rows []core.CourseRow, cb func(name string, pct float64
 				var passed bool
 				switch j.Type {
 				case "video", "live":
-					passed = s.studyVideo(j, info.CourseID, info.ClazzID, info.CPI)
+					passed = s.studyVideo(j, info.CourseID, info.ClazzID, info.CPI, cb)
 				case "document", "read":
 					passed = s.studySimple(j, info.CourseID, info.ClazzID, p.ID)
 				default:
@@ -228,16 +303,19 @@ func (s *Chaoxing) Brush(rows []core.CourseRow, cb func(name string, pct float64
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			if ok {
+			detail := p.Title + " 部分未完成"
+			if len(jobs) == 0 {
+				detail = p.Title + " 无可刷任务点"
+				errs = append(errs, fmt.Errorf("%s：%s：无可刷任务点", row.Name, p.Title))
+			} else if ok {
 				donePoints++
-			}
-			detail := p.Title + " ✓"
-			if !ok {
-				detail = p.Title + " 部分未完成"
+				detail = p.Title + " ✓"
+			} else {
+				errs = append(errs, fmt.Errorf("%s：%s：部分任务点未完成", row.Name, p.Title))
 			}
 			cb(row.Name, float64(i+1)*100/float64(cxPctDenom(1, len(pending))), detail)
 		}
 	}
 	cb("完成", 100, fmt.Sprintf("学习通刷课结束 %d/%d 章节", donePoints, totalPoints))
-	return nil
+	return errors.Join(errs...)
 }

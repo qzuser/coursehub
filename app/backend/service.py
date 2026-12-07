@@ -14,6 +14,20 @@ from typing import Any, Callable
 
 LogFn = Callable[[str, str], None]          # (level, message)
 
+# console hook 只安装一次，但日志回调必须始终指向当前 service 实例，
+# 不能永久捕获第一次 hook 时的 self（否则旧实例销毁后日志丢失）。
+_console_logs: dict[str, LogFn] = {}
+
+
+def _set_console_log(platform: str, log: LogFn) -> None:
+    _console_logs[platform] = log
+
+
+def _emit_console_log(platform: str, level: str, msg: str) -> None:
+    fn = _console_logs.get(platform)
+    if fn is not None:
+        fn(level, msg)
+
 
 class NotLoggedIn(RuntimeError):
     """没登录 / 登录态过期"""
@@ -103,6 +117,7 @@ class ZhsService(PlatformService):
         from .platforms.zhs import console as zc
         from .platforms.zhs import runner as zr
 
+        _set_console_log(self.key, self.log)
         if getattr(zc, "_mooc_ui_hooked", False):
             return
 
@@ -110,7 +125,7 @@ class ZhsService(PlatformService):
             def f(text: str = "", *a, **k):   # noqa: ANN001
                 msg = str(text)
                 if msg.strip():
-                    self.log(level, msg)
+                    _emit_console_log("zhs", level, msg)
                 try:
                     return original(text, *a, **k)
                 except Exception:  # noqa: BLE001
@@ -152,7 +167,7 @@ class ZhsService(PlatformService):
             on_progress(name[:28], pct, detail[:60])
 
         run_courses(st, cookies, selected, jobs=st.jobs_for(self.key),
-                    on_task=on_task)
+                    on_task=on_task, stop_event=stop)
         on_progress("完成", 100.0, f"共处理 {seen['n']} 个任务")
 
     def courses(self, deep: bool = False) -> list[CourseRow]:
@@ -243,6 +258,7 @@ class IcveService(PlatformService):
         from .platforms.icve import console as ic
         from .platforms.icve import runner as ir
 
+        _set_console_log(self.key, self.log)
         if getattr(ic, "_mooc_ui_hooked", False):
             return
 
@@ -250,7 +266,7 @@ class IcveService(PlatformService):
             def f(text: str = "", *a, **k):   # noqa: ANN001
                 msg = str(text)
                 if msg.strip():
-                    self.log(level, msg)
+                    _emit_console_log("icve", level, msg)
                 try:
                     return original(text, *a, **k)
                 except Exception:  # noqa: BLE001
@@ -281,7 +297,7 @@ class IcveService(PlatformService):
                 return
             on_progress("开始刷", 0.0, f"{len(cells)} 个课件")
             summary = run_cells(st, c.token, c.sso_token, cells,
-                                jobs=st.jobs_for(self.key))
+                                jobs=st.jobs_for(self.key), stop_event=stop)
             try:
                 print_summary(summary)
             except Exception:  # noqa: BLE001,S110

@@ -13,7 +13,12 @@ import com.coursehub.model.Section
 import com.coursehub.model.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
@@ -25,14 +30,18 @@ class AppState {
         Backend(rootDir().toPath()) { level, msg -> log(level, msg) }
     }
     /** 每账号独立 Backend（刷课/作业用选中账号，互不干扰）。 */
-    private val accountBackends = mutableMapOf<String, Backend>()
+    private val accountBackends = java.util.concurrent.ConcurrentHashMap<String, Backend>()
     val qrLogin: QrLogin by lazy { QrLogin(backend) }
     val cxLogin: CxLogin by lazy { CxLogin(backend) }
-    private val scope = CoroutineScope(Dispatchers.Main)
+    // SupervisorJob：单个异步任务异常不会取消其余 UI 刷新
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    /** 刷新代数：切档案/操作账号后，旧刷新结果不得覆盖新账号数据。 */
+    private val refreshGeneration = java.util.concurrent.atomic.AtomicLong(0)
 
     var section by mutableStateOf(Section.OVERVIEW)
     var darkTheme by mutableStateOf(true)
     var settings by mutableStateOf(Settings())
+    private val logLock = Any()
     var logs by mutableStateOf(listOf<LogLine>())
     var toast by mutableStateOf<String?>(null)
     var backendStatus by mutableStateOf("就绪")
@@ -42,9 +51,10 @@ class AppState {
     var loginZhS by mutableStateOf(false)
     var loginIcve by mutableStateOf(false)
     var loginCx by mutableStateOf(false)
+    /** 每个档案的三平台登录态，UI 按 slug 取，避免卡片间串号。 */
+    var loginFlags by mutableStateOf<Map<String, LoginFlags>>(emptyMap())
     var courses by mutableStateOf(listOf<Course>())
     var coursesLoading by mutableStateOf(false)
-    var coursePlatform by mutableStateOf("全部")
     var selectedCourses by mutableStateOf(setOf<String>())   // platformKey 集合
 
     var homework by mutableStateOf(listOf<Homework>())
@@ -67,9 +77,16 @@ class AppState {
         rootDir().resolve("theme.txt").writeText(if (darkTheme) "dark" else "light", StandardCharsets.UTF_8)
     }
 
+    /** 自动检查更新当前只保存偏好，没有后台检查器可消费。 */
+    private fun applyAutoUpdateSetting(enabled: Boolean) {
+        log("info", "自动检查更新已" + (if (enabled) "开启" else "关闭") + "（当前版本未启用后台检查器）")
+    }
+
     fun log(level: String, message: String) {
         val line = LogLine(logTime.format(LocalDateTime.now()), level, message)
-        logs = (logs + line).takeLast(600)
+        synchronized(logLock) {
+            logs = (logs + line).takeLast(600)
+        }
     }
 
     fun showToast(message: String) {
@@ -81,8 +98,50 @@ class AppState {
     }
 
     fun updateSettings(transform: (Settings) -> Settings) {
-        settings = transform(settings)
+        val previous = settings
+        val next = transform(previous)
+        settings = next
         saveSettings()
+        applySettingsToBackend(previous, next)
+    }
+
+    /** 把设置页改动同步到当前操作档案的 config.ini（固定 slug，避免读 current.txt 串号）。 */
+    private fun applySettingsToBackend(previous: Settings, next: Settings) {
+        val targetSlug = selectedProfile.ifBlank { currentProfile }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val fixedBackend = Backend(rootDir().toPath(), { level, msg -> log(level, msg) }, targetSlug)
+                val cfg = runCatching { fixedBackend.config() }.getOrNull()
+                    ?: run { log("err", "设置同步失败：无法读取档案 $targetSlug 的配置"); return@launch }
+                runCatching {
+                    if (previous.requireAllAnswers != next.requireAllAnswers) {
+                        cfg.set("homework", "require_all", next.requireAllAnswers.toString())
+                    }
+                    if (previous.tikuEnabled != next.tikuEnabled) {
+                        cfg.set("question_bank", "enabled", next.tikuEnabled.toString())
+                    }
+                    if (previous.zhsThreads != next.zhsThreads) {
+                        cfg.set("plats", "zhs_jobs", next.zhsThreads.coerceIn(1, 1).toString())
+                    }
+                    if (previous.zhsSpeed != next.zhsSpeed) {
+                        cfg.set("plats", "zhs_speed", next.zhsSpeed.coerceIn(1, 100).toString())
+                    }
+                    if (previous.cxThreads != next.cxThreads) {
+                        cfg.set("plats", "chaoxing_jobs", next.cxThreads.coerceIn(4, 8).toString())
+                    }
+                    if (previous.deviceTag != next.deviceTag) {
+                        cfg.set("stealth", "device_tag", next.deviceTag)
+                    }
+                    if (previous.autoUpdate != next.autoUpdate) {
+                        launch(Dispatchers.Main) { applyAutoUpdateSetting(next.autoUpdate) }
+                    }
+                }.onFailure { log("err", "设置同步到后端失败：${it.message}") }
+            } finally {
+                // 即使中途 return / 异常也必须清掉服务缓存和账号后端。
+                accountBackends.clear()
+                backend.clearServiceCache()
+            }
+        }
     }
 
     fun load() {
@@ -95,8 +154,8 @@ class AppState {
             decodeSettings(text)
         }.getOrDefault(Settings())
         backendStatus = "就绪"
-        backend.log("info", "CourseHub 桌面端已就绪（Java 后端直连）")
         refreshProfiles()
+        backend.log("info", "CourseHub 桌面端已就绪（Java 后端直连）")
         refreshLogin()
         refreshCourses()
     }
@@ -114,16 +173,44 @@ class AppState {
         }
     }
 
+    /** 切档案后清掉上一个账号的勾选/数据，防止误操作。 */
+    private fun resetProfileScopedData() {
+        selectedCourses = emptySet()
+        selectedHomework = emptySet()
+        courses = emptyList()
+        homework = emptyList()
+        coursesLoading = false
+        homeworkLoading = false
+    }
+
+    /** 切换刷课/作业操作账号：先递增代数，避免旧账号的异步刷新覆盖新账号。 */
+    fun selectProfile(slug: String) {
+        if (selectedProfile == slug) return
+        refreshGeneration.incrementAndGet()
+        selectedProfile = slug
+        resetProfileScopedData()
+        accountBackends.clear()
+        dataSlug = selectedProfile.ifBlank { currentProfile }
+    }
+
     /** 切换档案并重新加载登录态与课程。 */
     fun switchProfile(slug: String) {
         scope.launch(Dispatchers.IO) {
-            runCatching { backend.switchProfile(slug) }
-                .onFailure { log("err", "切换档案失败：${it.message}") }
+            val ok = runCatching { backend.switchProfile(slug) }
+                .onFailure { log("err", "切换档案失败：${it.message}") }.isSuccess
             launch(Dispatchers.Main) {
-                currentProfile = slug
-                showToast("已切换到档案：${profiles.firstOrNull { it.first == slug }?.second ?: slug}")
-                refreshLogin()
-                refreshCourses()
+                if (ok) {
+                    selectProfile(slug)
+                    currentProfile = slug
+                    settings = settings.copy(profile = slug)
+                    saveSettings()
+                    showToast("已切换到档案：${profiles.firstOrNull { it.first == slug }?.second ?: slug}")
+                    refreshProfiles()
+                    refreshLogin()
+                    refreshCourses()
+                } else {
+                    showToast("切换档案失败")
+                }
             }
         }
     }
@@ -135,6 +222,9 @@ class AppState {
             launch(Dispatchers.Main) {
                 if (slug != null) {
                     showToast("已新建档案：$name")
+                    refreshGeneration.incrementAndGet()
+                    resetProfileScopedData()
+                    accountBackends.clear()
                     refreshProfiles()
                     refreshLogin()
                     refreshCourses()
@@ -145,13 +235,14 @@ class AppState {
         }
     }
 
-    /** 刷课/作业使用的 Backend：选中账号优先。 */
-    private fun activeBackend(): Backend {
-        val slug = selectedProfile.ifBlank { currentProfile }
-        return accountBackends.getOrPut(slug) {
-            Backend(rootDir().toPath()) { level, msg -> log(level, msg) }
+    /** 刷课/作业使用的 Backend：选中账号优先，固定到该档案不读全局 current.txt。 */
+    private fun activeBackend(): Backend = accountBackend(selectedProfile.ifBlank { currentProfile })
+
+    /** 取固定 slug 的账号 Backend（缓存复用）。 */
+    private fun accountBackend(slug: String): Backend =
+        accountBackends.getOrPut(slug) {
+            Backend(rootDir().toPath(), { level, msg -> log(level, msg) }, slug)
         }
-    }
 
     /** 扫码登录（智慧树，兼容现有 UI 调用）。 */
     fun startQrLogin(slug: String, onResult: (String, String?) -> Unit) = startQrLogin(slug, "zhs", onResult)
@@ -167,14 +258,25 @@ class AppState {
                 }
             } catch (e: Exception) { null }
             launch(Dispatchers.Main) {
-                if (pair != null && pair.second != null) {
+                if (pair != null && !pair.second.isNullOrBlank()) {
                     onResult(pair.first, pair.second)
                     log("info", "二维码已生成，请扫码（$platform）")
                 } else {
                     onResult("", null)
                     showToast("二维码生成失败")
+                    log("err", "二维码生成失败（$platform）：返回内容为空")
                 }
             }
+        }
+    }
+
+    /** 取消正在进行的扫码会话（关闭二维码弹窗/切换账号时调用）。 */
+    fun cancelQr(sessionId: String, platform: String = "zhs") {
+        if (sessionId.isBlank()) return
+        try {
+            if (platform == "chaoxing") cxLogin.cancel(sessionId) else qrLogin.cancel(sessionId)
+        } catch (e: Exception) {
+            log("warn", "取消扫码会话失败：${e.message}")
         }
     }
 
@@ -195,11 +297,19 @@ class AppState {
                 onState(st, msg)
                 if (st == "success") {
                     log("ok", "扫码登录成功：$sessionId")
-                    refreshProfiles(); refreshLogin(); refreshCourses()
+                    loginFlags = loginFlags - sessions_slug_of(sessionId)
+                    refreshGeneration.incrementAndGet()
+                    // 刷新由 UI 的成功回调统一触发，避免多处并发 refresh 互相覆盖。
                 }
             }
         }
     }
+
+    /** poll 成功后让对应 slug 的缓存登录态失效（从 session 反查 slug）。 */
+    private fun sessions_slug_of(sessionId: String): String = try {
+        (if (sessionId.startsWith("CXQ")) cxLogin.poll(sessionId)?.slug
+        else qrLogin.poll(sessionId)?.slug) ?: ""
+    } catch (e: Exception) { "" }
 
     /** 学习通账号密码登录。 */
     fun loginCxPassword(slug: String, user: String, pass: String, onResult: (Boolean, String) -> Unit) {
@@ -208,7 +318,12 @@ class AppState {
             launch(Dispatchers.Main) {
                 val ok = r["ok"] == true
                 onResult(ok, r["message"]?.toString() ?: "")
-                if (ok) { refreshProfiles(); refreshLogin(); refreshCourses() }
+                if (ok) {
+                    accountBackends.remove(slug)
+                    loginFlags = loginFlags - slug
+                    refreshGeneration.incrementAndGet()
+                    // 刷新由 UI 成功回调统一触发
+                }
             }
         }
     }
@@ -218,10 +333,16 @@ class AppState {
         return try {
             val dir = rootDir().resolve("profiles").resolve(slug).resolve("state")
             dir.mkdirs()
-            val clean = token.replace("\"", "")
-            val json = "{\"sso_token\":\"" + clean + "\",\"saved_at\":" + System.currentTimeMillis() + "}"
+            // 用 Json 构造，正确转义引号、反斜杠、换行，避免损坏 JSON。
+            val json = buildJsonObject {
+                put("sso_token", token.trim().trim('"'))
+                put("saved_at", System.currentTimeMillis())
+            }.toString()
             java.io.File(dir, "session.json").writeText(json, StandardCharsets.UTF_8)
             accountBackends.remove(slug)
+            loginFlags = loginFlags - slug
+            refreshGeneration.incrementAndGet()
+            refreshLogin()
             log("ok", "智慧职教 token 已保存：$slug")
             "ok"
         } catch (e: Exception) { "失败：${e.message}" }
@@ -242,36 +363,69 @@ class AppState {
         }
     }
 
-    /** 读三平台登录态（按选中账号）。 */
-    fun refreshLogin() {
+    /** 读三平台登录态：一次锁定 slug/backend，按 slug 存标志；代际不符则丢弃旧结果。 */
+    fun refreshLogin() = refreshLoginFor(selectedProfile.ifBlank { currentProfile })
+
+    /** 读取指定档案的登录态，结果按 slug 存入 loginFlags。 */
+    fun refreshLoginFor(slug: String) {
+        val generation = refreshGeneration.get()
         scope.launch(Dispatchers.IO) {
-            val st = runCatching { activeBackend().loginStatus() }.getOrNull()
+            val st = runCatching { accountBackend(slug).loginStatus() }.getOrNull()
+            if (generation != refreshGeneration.get()) return@launch
             launch(Dispatchers.Main) {
                 if (st != null) {
-                    loginZhS = st.zhs(); loginIcve = st.icve(); loginCx = st.chaoxing()
-                    log("info", "登录态：智慧树=${yn(st.zhs())} 职教=${yn(st.icve())} 学习通=${yn(st.chaoxing())}")
+                    val flags = LoginFlags(st.zhs(), st.icve(), st.chaoxing())
+                    loginFlags = loginFlags + (slug to flags)
+                    // 兼容旧 UI 的全局标志：仅当刷新的是当前操作账号时更新
+                    if (slug == selectedProfile.ifBlank { currentProfile }) {
+                        loginZhS = flags.zhs; loginIcve = flags.icve; loginCx = flags.cx
+                    }
+                    log("info", "登录态（$slug）：智慧树=${yn(flags.zhs)} 职教=${yn(flags.icve)} 学习通=${yn(flags.cx)}")
+                } else {
+                    backendStatus = "读取登录态失败：$slug"
                 }
             }
         }
     }
 
+    /** 当前 profile-scoped 数据所属的 slug；变化时清空勾选，防止跨账号误操作。 */
+    private var dataSlug: String = ""
+    private fun ensureDataSlug() {
+        val effective = selectedProfile.ifBlank { currentProfile }
+        if (dataSlug.isNotEmpty() && dataSlug != effective) {
+            refreshGeneration.incrementAndGet()
+            resetProfileScopedData()
+            accountBackends.clear()
+        }
+        dataSlug = effective
+    }
+
     /** 异步拉三平台课程 + 详情（deep=true 自动获取章节/进度）。 */
     fun refreshCourses() {
+        ensureDataSlug()
+        val generation = refreshGeneration.get()
+        val slug = selectedProfile.ifBlank { currentProfile }
+        val target = activeBackend()   // 循环外只解析一次，切账号不会混用
         coursesLoading = true
         scope.launch(Dispatchers.IO) {
             val all = mutableListOf<Course>()
+            var failed = 0
             for (plat in listOf("zhs", "icve", "chaoxing")) {
                 try {
-                    val rows = activeBackend().courses(plat, true)   // deep：拉真实详情
+                    val rows = target.courses(plat, true)   // deep：拉真实详情
                     rows.forEach { all += it.toCourse() }
                 } catch (e: Exception) {
+                    failed++
                     log("err", "${plat} 课程读取失败：${e.message}")
                 }
             }
             launch(Dispatchers.Main) {
+                if (generation != refreshGeneration.get()) return@launch
                 courses = all
                 coursesLoading = false
-                log("ok", "课程加载完成，共 ${all.size} 门（含章节进度）")
+                backendStatus = if (failed == 0) "就绪" else "课程读取失败（$failed 个平台）"
+                selectedCourses = selectedCourses.filter { key -> all.any { it.key == key } }.toSet()
+                log("ok", "课程加载完成（$slug），共 ${all.size} 门（含章节进度）")
             }
         }
     }
@@ -301,6 +455,7 @@ class AppState {
 
     /** 刷选中的课程。 */
     fun brushSelected() {
+        ensureDataSlug()
         val picked = courses.filter { it.key in selectedCourses }
         if (picked.isEmpty()) { showToast("请先勾选要刷的课程"); return }
         busy = true
@@ -339,9 +494,11 @@ class AppState {
 
     /** 扫描三平台作业进度。 */
     fun scanHomework() {
+        ensureDataSlug()
         homeworkLoading = true
         scope.launch(Dispatchers.IO) {
-            val items = runCatching { activeBackend().homework("") }.getOrDefault(emptyList())
+            val result = runCatching { activeBackend().homework("") }
+            val items = result.getOrDefault(emptyList())
             launch(Dispatchers.Main) {
                 homework = items.map { h ->
                     Homework(
@@ -358,6 +515,8 @@ class AppState {
                     )
                 }
                 homeworkLoading = false
+                selectedHomework = selectedHomework.filter { key -> homework.any { it.key == key } }.toSet()
+                result.onFailure { backendStatus = "作业扫描失败：${it.message}" }
                 showToast("作业扫描完成，共 ${homework.size} 项")
                 log("ok", "作业扫描：${homework.size} 项")
             }
@@ -366,6 +525,7 @@ class AppState {
 
     /** 做勾选的作业（真提交）。 */
     fun doSelectedHomework() {
+        ensureDataSlug()
         val picked = homework.filter { it.key in selectedHomework }
         if (picked.isEmpty()) { showToast("请先勾选要做的作业"); return }
         busy = true
@@ -373,7 +533,7 @@ class AppState {
         log("warn", "作业提交启动：${picked.joinToString("、") { it.title }}")
         scope.launch(Dispatchers.IO) {
             try {
-                backend.doHomework(picked.map { it.key }) { name, pct, detail ->
+                activeBackend().doHomework(picked.map { it.key }) { name, pct, detail ->
                     log("info", "[$name] ${pct.toInt()}% $detail")
                 }
             } catch (e: Exception) {
@@ -398,7 +558,12 @@ class AppState {
         /** 便携版：exe 所在目录（与 Python 版 ROOT 语义一致）。 */
         fun rootDir(): File {
             val prop = System.getProperty("coursehub.root")
-            if (!prop.isNullOrBlank()) return File(prop).apply { mkdirs() }
+            if (!prop.isNullOrBlank()) {
+                var f = File(prop)
+                // jpackage 的 APPDIR 指向 app/（jar 目录），数据根取其父目录（exe 所在目录）
+                if (f.name.equals("app", true) && f.parentFile != null) f = f.parentFile
+                return f.apply { mkdirs() }
+            }
             // 开发模式：desktop/ 的父目录就是 coursehub 项目根（登录态在 coursehub/dist/profiles 或 profiles）
             val dev = File(System.getProperty("user.dir"))
             val candidate = if (dev.name.equals("desktop", true)) dev.parentFile else dev
@@ -409,40 +574,32 @@ class AppState {
 
 data class LogLine(val time: String, val level: String, val message: String)
 
-private fun decodeSettings(text: String): Settings {
-    fun field(key: String): String {
-        val regex = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        return regex.find(text)?.groupValues?.get(1)?.replace("\\\"", "\"")?.replace("\\\\", "\\").orEmpty()
-    }
-    fun bool(key: String, default: Boolean): Boolean {
-        val regex = Regex("\"$key\"\\s*:\\s*(true|false)")
-        return regex.find(text)?.groupValues?.get(1)?.toBooleanStrictOrNull() ?: default
-    }
-    fun int(key: String, default: Int): Int {
-        val regex = Regex("\"$key\"\\s*:\\s*(\\d+)")
-        return regex.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: default
-    }
-    return Settings(
-        profile = field("profile").ifBlank { "default" },
-        deviceTag = field("deviceTag").ifBlank { "zhs" },
-        zhsThreads = int("zhsThreads", 1),
-        zhsSpeed = int("zhsSpeed", 4),
-        cxThreads = int("cxThreads", 4),
-        requireAllAnswers = bool("requireAllAnswers", true),
-        tikuEnabled = bool("tikuEnabled", true),
-        autoUpdate = bool("autoUpdate", true)
-    )
+/** 单个档案的三平台登录态，UI 按 slug 索引，避免多卡片串号。 */
+data class LoginFlags(val zhs: Boolean, val icve: Boolean, val cx: Boolean)
+
+@Serializable
+private data class SettingsJson(
+    val profile: String = "default",
+    val deviceTag: String = "zhs",
+    val zhsThreads: Int = 1,
+    val zhsSpeed: Int = 4,
+    val cxThreads: Int = 4,
+    val requireAllAnswers: Boolean = true,
+    val tikuEnabled: Boolean = true,
+    val autoUpdate: Boolean = true
+) {
+    fun toSettings() = Settings(profile, deviceTag, zhsThreads, zhsSpeed, cxThreads,
+        requireAllAnswers, tikuEnabled, autoUpdate)
 }
 
-private fun encodeSettings(s: Settings): String = buildString {
-    append("{\n")
-    append("  \"profile\": \"${s.profile.replace("\"", "\\\"")}\",\n")
-    append("  \"deviceTag\": \"${s.deviceTag.replace("\"", "\\\"")}\",\n")
-    append("  \"zhsThreads\": ${s.zhsThreads},\n")
-    append("  \"zhsSpeed\": ${s.zhsSpeed},\n")
-    append("  \"cxThreads\": ${s.cxThreads},\n")
-    append("  \"requireAllAnswers\": ${s.requireAllAnswers},\n")
-    append("  \"tikuEnabled\": ${s.tikuEnabled},\n")
-    append("  \"autoUpdate\": ${s.autoUpdate}\n")
-    append("}\n")
-}
+private val settingsJsonFormat = Json { ignoreUnknownKeys = true; prettyPrint = true }
+
+private fun decodeSettings(text: String): Settings =
+    runCatching { settingsJsonFormat.decodeFromString<SettingsJson>(text).toSettings() }
+        .getOrElse { Settings() }
+
+private fun encodeSettings(s: Settings): String =
+    settingsJsonFormat.encodeToString(
+        SettingsJson(s.profile, s.deviceTag, s.zhsThreads, s.zhsSpeed, s.cxThreads,
+            s.requireAllAnswers, s.tikuEnabled, s.autoUpdate)
+    )

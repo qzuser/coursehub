@@ -15,21 +15,41 @@ import java.util.Objects;
 public final class Profiles {
     private final Path root;
     private final Path profilesDir;
+    /** 非空时固定使用该档案，忽略全局 current.txt（多账号并发隔离）。 */
+    private final String fixedSlug;
 
     public Profiles(Path root) {
+        this(root, null);
+    }
+
+    private Profiles(Path root, String fixedSlug) {
         this.root = root;
         this.profilesDir = root.resolve("profiles");
+        this.fixedSlug = fixedSlug;
+    }
+
+    /** 固定到某个档案的 Profiles：current() 永远返回该档案，不读写全局 current.txt。 */
+    public static Profiles forProfile(Path root, String slug) {
+        return new Profiles(root, isValidSlug(slug) ? slug : "default");
     }
 
     public Path root() { return root; }
     public Path profilesDir() { return profilesDir; }
+    public String fixedSlug() { return fixedSlug; }
 
     /** 当前档案 slug；没有就建 default。 */
     public String currentSlug() throws IOException {
+        if (fixedSlug != null) {
+            Path dir = resolveSlugDir(fixedSlug);
+            if (dir == null) throw new IOException("非法档案 slug：" + fixedSlug);
+            if (!Files.isDirectory(dir)) create("默认账号", fixedSlug, false);
+            return fixedSlug;
+        }
         Path current = profilesDir.resolve("current.txt");
         if (Files.exists(current)) {
             String slug = read(current).trim();
-            if (!slug.isEmpty() && Files.isDirectory(profilesDir.resolve(slug))) {
+            Path dir = resolveSlugDir(slug);
+            if (dir != null && Files.isDirectory(dir)) {
                 return slug;
             }
         }
@@ -37,12 +57,20 @@ public final class Profiles {
         return "default";
     }
 
+    /** slug 必须合法，且解析后仍在 profilesDir 内（防路径穿越 / 绝对路径）。 */
+    private Path resolveSlugDir(String slug) {
+        if (!isValidSlug(slug)) return null;
+        Path base = profilesDir.toAbsolutePath().normalize();
+        Path dir = base.resolve(slug).normalize();
+        return dir.startsWith(base) ? dir : null;
+    }
+
     /** 当前档案目录。 */
     public Profile current() throws IOException {
         String slug = currentSlug();
         Path dir = profilesDir.resolve(slug);
         if (!Files.isDirectory(dir)) {
-            create("默认账号", slug, true);
+            create("默认账号", slug, fixedSlug == null);
         }
         return new Profile(slug, dir);
     }
@@ -73,6 +101,8 @@ public final class Profiles {
     }
 
     public void activate(String slug) throws IOException {
+        if (fixedSlug != null) return; // 固定档案模式不修改全局 current.txt
+        if (!isValidSlug(slug)) throw new IllegalArgumentException("非法档案 slug：" + slug);
         Files.createDirectories(profilesDir);
         Files.writeString(profilesDir.resolve("current.txt"), slug, StandardCharsets.UTF_8);
     }
@@ -81,21 +111,23 @@ public final class Profiles {
     public java.util.List<String[]> listProfiles() throws IOException {
         java.util.List<String[]> out = new java.util.ArrayList<>();
         if (!Files.isDirectory(profilesDir)) return out;
-        for (Path d : Files.newDirectoryStream(profilesDir)) {
-            if (!Files.isDirectory(d)) continue;
-            String name = d.getFileName().toString();
-            long created = Files.getLastModifiedTime(d).toMillis();
-            Path meta = d.resolve("profile.json");
-            if (Files.exists(meta)) {
-                try {
-                    Map<String, Object> o = Json.obj(Json.parse(read(meta)));
-                    String display = Json.str(o, "name");
-                    if (!display.isEmpty()) name = display;
-                    String c = Json.str(o, "created");
-                    if (!c.isEmpty()) created = Long.parseLong(c);
-                } catch (Exception ignored) {}
+        try (var stream = Files.newDirectoryStream(profilesDir)) {
+            for (Path d : stream) {
+                if (!Files.isDirectory(d)) continue;
+                String name = d.getFileName().toString();
+                long created = Files.getLastModifiedTime(d).toMillis();
+                Path meta = d.resolve("profile.json");
+                if (Files.exists(meta)) {
+                    try {
+                        Map<String, Object> o = Json.obj(Json.parse(read(meta)));
+                        String display = Json.str(o, "name");
+                        if (!display.isEmpty()) name = display;
+                        String c = Json.str(o, "created");
+                        if (!c.isEmpty()) created = Long.parseLong(c);
+                    } catch (Exception ignored) {}
+                }
+                out.add(new String[]{d.getFileName().toString(), name, String.valueOf(created)});
             }
-            out.add(new String[]{d.getFileName().toString(), name, String.valueOf(created)});
         }
         out.sort((a, b) -> Long.compare(Long.parseLong(a[2]), Long.parseLong(b[2])));
         return out;
@@ -121,6 +153,12 @@ public final class Profiles {
         if (name == null) return "";
         return name.trim().replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f]", "")
                 .replaceAll("\\s+", "_").replaceAll("^\\.+|\\.+$", "");
+    }
+
+    /** 校验 slug 能否安全用作档案目录名，防止路径遍历。 */
+    public static boolean isValidSlug(String slug) {
+        return slug != null && !slug.isBlank() && slug.equals(safeSlug(slug))
+                && !slug.equals(".") && !slug.equals("..");
     }
 
     public static String read(Path p) throws IOException {

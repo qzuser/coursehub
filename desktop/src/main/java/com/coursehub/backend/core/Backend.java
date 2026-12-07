@@ -7,7 +7,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 
 /**
@@ -19,11 +21,17 @@ public final class Backend {
     private final Path root;
     private final List<LogEntry> logs = new CopyOnWriteArrayList<>();
     private final BiConsumer<String, String> logSink;
-    private final Map<String, PlatformService> services = new LinkedHashMap<>();
+    private final Map<String, PlatformService> services = new ConcurrentHashMap<>();
+    private final AtomicLong logSeq = new AtomicLong(0);
 
     public Backend(Path root, BiConsumer<String, String> logSink) {
+        this(root, logSink, null);
+    }
+
+    /** 固定到某档案的 Backend：所有登录态/配置读写都指向该档案，不读全局 current.txt。 */
+    public Backend(Path root, BiConsumer<String, String> logSink, String fixedSlug) {
         this.root = root;
-        this.profiles = new Profiles(root);
+        this.profiles = fixedSlug == null ? new Profiles(root) : Profiles.forProfile(root, fixedSlug);
         this.logSink = logSink != null ? logSink : (a, b) -> {};
     }
 
@@ -31,7 +39,7 @@ public final class Backend {
     public Path root() { return root; }
 
     public void log(String level, String msg) {
-        LogEntry e = new LogEntry(level, msg);
+        LogEntry e = new LogEntry(logSeq.incrementAndGet(), level, msg);
         logs.add(e);
         if (logs.size() > 800) logs.remove(0);
         logSink.accept(level, msg);
@@ -50,27 +58,22 @@ public final class Backend {
     /** 验证所有账号的三平台登录态，返回 [{slug,name,zhs,icve,chaoxing}]。 */
     public java.util.List<Map<String, Object>> verifyAllAccounts() throws IOException {
         java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
-        String original;
-        try { original = profiles.current().slug(); } catch (Exception e) { original = "default"; }
-        try {
-            for (String[] p : profiles.listProfiles()) {
-                String slug = p[0];
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("slug", slug);
-                row.put("name", p[1]);
-                try {
-                    profiles.activate(slug);
-                    services.clear();
-                    row.put("zhs", verifyOne("zhs").name());
-                    row.put("icve", verifyOne("icve").name());
-                    row.put("chaoxing", verifyOne("chaoxing").name());
-                } catch (Exception e) {
-                    row.put("zhs", "ERROR"); row.put("icve", "ERROR"); row.put("chaoxing", "ERROR");
-                }
-                out.add(row);
+        for (String[] p : profiles.listProfiles()) {
+            String slug = p[0];
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("slug", slug);
+            row.put("name", p[1]);
+            try {
+                // 每个账号用固定 slug 的独立 Backend / service，既不改全局 current.txt，
+                // 也不清掉其他任务共享的 service 缓存。
+                Backend per = new Backend(root, logSink, slug);
+                row.put("zhs", per.verifyOne("zhs").name());
+                row.put("icve", per.verifyOne("icve").name());
+                row.put("chaoxing", per.verifyOne("chaoxing").name());
+            } catch (Exception e) {
+                row.put("zhs", "ERROR"); row.put("icve", "ERROR"); row.put("chaoxing", "ERROR");
             }
-        } finally {
-            try { profiles.activate(original); services.clear(); } catch (Exception ignored) {}
+            out.add(row);
         }
         return out;
     }
@@ -90,6 +93,11 @@ public final class Backend {
 
     public Config configSafe() {
         try { return config(); } catch (Exception e) { return null; }
+    }
+
+    /** 设置变更后清掉平台服务缓存，下一次刷课/作业按新配置重新构造。 */
+    public void clearServiceCache() {
+        services.clear();
     }
 
     public Profiles.LoginStatus loginStatus() throws IOException {
@@ -197,9 +205,9 @@ public final class Backend {
         service(platform).brush(rows, cb);
     }
 
-    public record LogEntry(String level, String message, long time) {
-        public LogEntry(String level, String message) {
-            this(level, message, System.currentTimeMillis());
+    public record LogEntry(long id, String level, String message, long time) {
+        public LogEntry(long id, String level, String message) {
+            this(id, level, message, System.currentTimeMillis());
         }
     }
 }

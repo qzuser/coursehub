@@ -10,6 +10,7 @@ from enum import Enum, IntEnum
 from hashlib import md5
 from typing import Optional, Literal
 from typing_extensions import Self
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from loguru import logger
@@ -34,6 +35,30 @@ from .decode import (
 
 def get_timestamp():
     return str(int(time.time() * 1000))
+
+
+# 403/异常日志脱敏：URL 去掉查询串（其中可能含 dtoken），请求头值一律不输出。
+_SENSITIVE_HEADERS = frozenset({
+    "authorization", "cookie", "set-cookie", "dtoken", "token", "x-token",
+    "x-csrf-token", "x-sso-token", "proxy-authorization", "api-key",
+})
+
+
+def _safe_url(url: str) -> str:
+    """保留 scheme/host/path 供排查，丢弃全部查询参数和 fragment。"""
+    try:
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except Exception:
+        return "<unparseable url>"
+
+
+def _safe_headers(headers) -> dict:
+    """仅保留请求头名称；敏感头标记 REDACTED，其余值也不回显，避免 token 泄漏。"""
+    return {
+        str(k): ("<REDACTED>" if str(k).lower() in _SENSITIVE_HEADERS else "<hidden>")
+        for k in headers
+    }
 
 
 class SessionManager:
@@ -394,7 +419,10 @@ class Chaoxing:
         if login_with_cookies:
             logger.info("Logging in with cookies")
             SessionManager.update_cookies()
-            logger.debug(f"Logged in with cookies: {SessionManager.get_instance()._session.cookies}")
+            # 不要把完整 cookie jar 写进日志（含登录凭据）；只记名称和数量。
+            _jar = SessionManager.get_instance()._session.cookies
+            logger.debug("Logged in with cookies: count={}, names={}",
+                         len(_jar), sorted(getattr(_jar, "keys", lambda: [])()))
             if not self._validate_cookie_session():
                 logger.warning("Cookie 登录校验失败，尝试使用账号密码重新登录")
                 if self.account and self.account.username and self.account.password:
@@ -792,13 +820,13 @@ class Chaoxing:
 
             # 若出现两个rt参数都返回403的情况, 则跳过当前任务
             logger.error("出现403报错, 尝试修复无效, 正在跳过当前任务点...")
-            logger.error("请求url: {}", resp.url)
-            logger.error("请求头: {}", dict(_session.headers) | headers)
+            logger.error("请求url: {}", _safe_url(resp.url))
+            logger.error("请求头: {}", _safe_headers(dict(_session.headers) | headers))
             return False, 403
 
         logger.error(f"未知错误: {resp.status_code}")
-        logger.error("请求url:", resp.url)
-        logger.error("请求头：", dict(_session.headers) | headers)
+        logger.error("请求url: {}", _safe_url(resp.url))
+        logger.error("请求头: {}", _safe_headers(dict(_session.headers) | headers))
         return False, resp.status_code
 
     def _refresh_video_status(self, session: requests.Session, job: dict, _type: Literal["Video", "Audio"]) \
@@ -917,7 +945,9 @@ class Chaoxing:
                             if refreshed_play_time is not None:
                                 play_time = int(refreshed_play_time)
 
-                            logger.debug("刷新后的令牌: {}, 持续时间: {}, 播放时间: {}", _dtoken, duration, play_time)
+                            # 令牌属于会话凭据，只记录长度，不写明文。
+                            logger.debug("刷新后的令牌: len={}, 持续时间: {}, 播放时间: {}",
+                                         len(str(_dtoken)), duration, play_time)
                             pbar = self._close_pbar_safe(pbar)
                             continue
                         else:

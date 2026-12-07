@@ -39,11 +39,22 @@ function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, v
 function getFilter(name, def){ try{ const v=localStorage.getItem('ch-filter-'+name); return v===null?def:v; }catch(e){return def} }
 
 const $ = id => document.getElementById(id);
-const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Encode a value for embedding in an inline JS handler argument inside a
+// double-quoted HTML attribute. JSON.stringify emits a double-quoted JS literal;
+// HTML-encode the quote so it survives attribute parsing (the HTML parser decodes
+// &quot; back to the JS string delimiter). Escape < > & as JS unicode escapes so
+// no raw markup or entity can break out of the handler.
+const js = v => JSON.stringify(String(v??'')).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026').replace(/"/g,'&quot;');
 async function api(path, opts){
   try{
     const r = await fetch(API+path, opts);
-    return await r.json();
+    const body = await r.text();
+    let data;
+    try{ data = body ? JSON.parse(body) : {}; }
+    catch(e){ throw new Error('响应不是 JSON（HTTP '+r.status+'）'); }
+    if(!r.ok) throw new Error(data.error || data.message || ('HTTP '+r.status));
+    return data;
   }catch(e){ toast('请求失败：'+e.message); return {error:e.message}; }
 }
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2400); }
@@ -112,14 +123,14 @@ async function renderPlatCards(){
     const badge=(v,valid)=>`<span class="tag ${valid?(v==='VALID'?'ok':v==='EXPIRED'?'err':''):(v?'ok':'warn')}">${valid?STATE_LABEL[v]||v:(v?'已登录':'未登录')}</span>`;
     const row=(key,n)=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
       <span>${n}</span><div class="row" style="gap:8px">${badge(st[key],!!st[key])}
-      <button class="btn sm" onclick="openLogin('${key}','${n}','${esc(a.slug)}')">登录</button></div></div>`;
+      <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
     return `<div class="card"><div class="row spread">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
       <div class="row" style="gap:6px">
-        ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount('${esc(a.slug)}')">切换</button>`}
-        <button class="btn sm" onclick="refreshAccount('${esc(a.slug)}')" title="刷新该账号三平台状态">刷新</button>
-        <button class="btn sm danger" onclick="deleteAccount('${esc(a.slug)}')" title="删除账号">删</button>
+        ${a.current?'<span class="tag hi">当前</span>':`<button class="btn sm" onclick="switchAccount(${js(a.slug)})">切换</button>`}
+        <button class="btn sm" onclick="refreshAccount(${js(a.slug)})" title="刷新该账号三平台状态">刷新</button>
+        <button class="btn sm danger" onclick="deleteAccount(${js(a.slug)})" title="删除账号">删</button>
       </div></div>
       ${row('zhs','智慧树')}${row('icve','智慧职教')}${row('chaoxing','学习通')}</div>`;
   }).join('');
@@ -258,7 +269,7 @@ function renderCoursesLocal(){
     ${rows.map(r=>`<tr><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
     <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
     <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td><button class="btn sm" onclick="queueBrush('${esc(r.platform)}','${esc(r.key)}','${esc(r.name)}')">刷课</button></td></tr>`).join('')}
+    <td><button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)})">刷课</button></td></tr>`).join('')}
   </tbody></table>`;
 }
 async function queueBrush(plat,key,name){
@@ -361,7 +372,7 @@ async function pageProxies(){
 function renderProxies(rows){
   if(!rows.length){ $('pxList').innerHTML='<div class="empty">还没有代理节点</div>'; return; }
   $('pxList').innerHTML=`<table><thead><tr><th>地址</th><th>状态</th><th>延迟</th><th>用量</th><th></th></tr></thead><tbody>
-  ${rows.map(p=>`<tr><td>${esc(p.address)}</td><td><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td class="muted">${p.latency_ms>=0?p.latency_ms+'ms':'—'}</td><td class="muted">${p.use_count}</td><td><button class="btn sm danger" onclick="removeProxy('${esc(p.address)}')">删</button></td></tr>`).join('')}</tbody></table>`;
+  ${rows.map(p=>`<tr><td>${esc(p.address)}</td><td><span class="tag ${p.alive?'ok':'err'}">${p.alive?'可用':'失效'}</span></td><td class="muted">${p.latency_ms>=0?p.latency_ms+'ms':'—'}</td><td class="muted">${p.use_count}</td><td><button class="btn sm danger" onclick="removeProxy(${js(p.address)})">删</button></td></tr>`).join('')}</tbody></table>`;
 }
 async function addProxies(){ const text=$('pxText').value; const d=await post('/api/proxies/import',{text}); toast(`新增 ${d.added} 个`); refresh(); }
 async function checkProxies(){ toast('检查中…'); const d=await post('/api/proxies/check',{timeout_ms:2000}); renderProxies(d.items||[]); toast('检查完成'); }
@@ -373,11 +384,11 @@ let qrSession=null, qrTimer=null;
 /* ---------- 计划任务 ---------- */
 async function pageSchedules(){
   $('content').innerHTML=`<div class="grid g2">
-   <div class="card"><h3>新建计划</h3><div class="desc">cron 格式：分 时 日 月 周；或 interval 秒数</div>
+   <div class="card"><h3>新建计划</h3><div class="desc">daily 每天 HH:mm；weekly 如 MON@09:00；interval 每 N 分钟</div>
     <div class="section"><label class="small muted">名称</label><br><input id="sName" style="width:100%" placeholder="每天早九刷课"></div>
-    <div class="row"><div style="flex:1"><label class="small muted">类型</label><br><select id="sType" onchange="schedTypeChange()"><option>cron</option><option>interval</option><option>once</option></select></div>
+    <div class="row"><div style="flex:1"><label class="small muted">类型</label><br><select id="sType" onchange="schedTypeChange()"><option>daily</option><option>weekly</option><option>interval</option></select></div>
     <div style="flex:1"><label class="small muted">表达式</label><br><input id="sExpr" placeholder="0 9 * * *"></div></div>
-    <div class="section"><label class="small muted">动作</label><br><select id="sAction" style="width:100%"><option value="brush">刷课</option><option value="scanHomework">扫描作业</option><option value="scanCourses">刷新课程</option></select></div>
+    <div class="section"><label class="small muted">动作</label><br><select id="sAction" style="width:100%"><option value="brush">刷课</option><option value="doHomework">做作业</option></select></div>
     <div class="section"><label class="small muted">平台 / 账号 / 课程</label><br>
        <select id="sPlat" onchange="loadSchedCourses()" style="width:100%;margin-bottom:6px">${PLATS.map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select>
        <select id="sAcc" style="width:100%;margin-bottom:6px">${accountOptions(true)}</select>
@@ -402,8 +413,8 @@ async function loadSchedCourses(){
   const d=await api(url);
   (d.courses||[]).forEach(c=>{ const o=document.createElement('option'); o.value=c.key; o.textContent=c.name; sel.appendChild(o); });
 }
-function schedTypeChange(){ const ph={cron:'0 9 * * *',interval:'3600',once:'2026-12-01T09:00:00'}; $('sExpr').placeholder=ph[$('sType').value]; }
-async function createSchedule(){ const d=await post('/api/schedules/create',{name:$('sName').value,type:$('sType').value,expr:$('sExpr').value,action:$('sAction').value,payload:{platform:$('sPlat').value,account:$('sAcc').value,courseKey:$('sCourse').value,courseName:$('sCourse').selectedOptions[0]?.text||''}}); toast(d.id?'已添加':'失败'); refresh(); }
+function schedTypeChange(){ const ph={daily:'09:00',weekly:'MON@09:00',interval:'60'}; $('sExpr').placeholder=ph[$('sType').value]; }
+async function createSchedule(){ const sel=$('sCourse'), courseKey=sel?.value||'', courseName=(courseKey && sel.selectedOptions[0]?.text!=='全部课程')?(sel.selectedOptions[0]?.text||''):''; const d=await post('/api/schedules/create',{name:$('sName').value,type:$('sType').value,expr:$('sExpr').value,action:$('sAction').value,payload:{platform:$('sPlat').value,account:$('sAcc').value,courseKey,courseName}}); toast(d.id?'已添加':'失败'); refresh(); }
 async function removeSchedule(id){ await post('/api/schedules/remove',{id}); refresh(); }
 async function toggleSchedule(id,enabled){ await post('/api/schedules/toggle',{id,enabled}); refresh(); }
 

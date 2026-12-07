@@ -15,17 +15,35 @@ import java.util.Objects;
 public final class Profiles {
     private final Path root;
     private final Path profilesDir;
+    /** 非空时固定使用该档案，忽略全局 current.txt（多账号并发隔离）。 */
+    private final String fixedSlug;
 
     public Profiles(Path root) {
+        this(root, null);
+    }
+
+    private Profiles(Path root, String fixedSlug) {
         this.root = root;
         this.profilesDir = root.resolve("profiles");
+        this.fixedSlug = fixedSlug;
+    }
+
+    /** 固定到某个档案的 Profiles：current() 永远返回该档案，不读写全局 current.txt。 */
+    public static Profiles forProfile(Path root, String slug) {
+        return new Profiles(root, isValidSlug(slug) ? slug : "default");
     }
 
     public Path root() { return root; }
     public Path profilesDir() { return profilesDir; }
+    public String fixedSlug() { return fixedSlug; }
 
     /** 当前档案 slug；没有就建 default。 */
     public String currentSlug() throws IOException {
+        if (fixedSlug != null) {
+            Path dir = profilesDir.resolve(fixedSlug);
+            if (!Files.isDirectory(dir)) create("默认账号", fixedSlug, false);
+            return fixedSlug;
+        }
         Path current = profilesDir.resolve("current.txt");
         if (Files.exists(current)) {
             String slug = read(current).trim();
@@ -73,6 +91,7 @@ public final class Profiles {
     }
 
     public void activate(String slug) throws IOException {
+        if (fixedSlug != null) return; // 固定档案模式不修改全局 current.txt
         Files.createDirectories(profilesDir);
         Files.writeString(profilesDir.resolve("current.txt"), slug, StandardCharsets.UTF_8);
     }
@@ -121,6 +140,12 @@ public final class Profiles {
         if (name == null) return "";
         return name.trim().replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f]", "")
                 .replaceAll("\\s+", "_").replaceAll("^\\.+|\\.+$", "");
+    }
+
+    /** 校验 slug 能否安全用作档案目录名，防止路径遍历。 */
+    public static boolean isValidSlug(String slug) {
+        return slug != null && !slug.isBlank() && slug.equals(safeSlug(slug))
+                && !slug.equals(".") && !slug.equals("..");
     }
 
     public static String read(Path p) throws IOException {

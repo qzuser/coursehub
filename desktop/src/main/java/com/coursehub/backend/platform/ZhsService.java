@@ -45,6 +45,8 @@ public final class ZhsService implements PlatformService, HomeworkScanner, Homew
     private final Aes aiCipher = new Aes(AI_KEY, IV);
     private final Aes examCipher = new Aes(EXAM_KEY, IV);
     private boolean ssoDone = false;
+    /** 题库客户端按服务实例缓存，避免每道作业重新读盘构造（共享缓存写仍是原子的）。 */
+    private volatile BankClient bank;
 
     public ZhsService(Backend backend) {
         this.backend = backend;
@@ -731,12 +733,22 @@ public final class ZhsService implements PlatformService, HomeworkScanner, Homew
             cb.accept(hw.name(), 100, "作业域认证失败：" + e.getMessage());
             return;
         }
-        String token = backend.configSafe() == null ? "" : backend.configSafe().secret("question_bank", "token");
-        java.nio.file.Path stateDir;
-        try { stateDir = backend.profiles().current().stateDir(); }
-        catch (Exception e) { stateDir = backend.profiles().profilesDir().resolve("default").resolve("state"); }
-        BankClient bank = new BankClient(token, stateDir);
-        doOneHomework(hw, bank, cb, idx, total);
+        BankClient client = bank;
+        if (client == null) {
+            synchronized (this) {
+                client = bank;
+                if (client == null) {
+                    String token = backend.configSafe() == null ? "" : backend.configSafe().secret("question_bank", "token");
+                    boolean bankEnabled = backend.configSafe() == null || backend.configSafe().getBool("question_bank", "enabled", true);
+                    java.nio.file.Path stateDir;
+                    try { stateDir = backend.profiles().current().stateDir(); }
+                    catch (Exception e) { stateDir = backend.profiles().profilesDir().resolve("default").resolve("state"); }
+                    client = new BankClient(token, stateDir, bankEnabled);
+                    bank = client;
+                }
+            }
+        }
+        doOneHomework(hw, client, cb, idx, total);
     }
 
     /** 智慧树作业扫描：SSO → 每门知到课扫 flag=1/2。 */
@@ -818,31 +830,6 @@ public final class ZhsService implements PlatformService, HomeworkScanner, Homew
         String token = Base64.getEncoder().encodeToString(tokenId.getBytes(StandardCharsets.UTF_8));
         String serverTime = Json.str(dto, "studyTotalTime", "0");
         return new String[]{token, serverTime};
-    }
-
-    /** 上报一次进度。raw_ev 按 Python video.py regular 10 项构造。 */
-    private void reportProgress(VideoInfo v, String recruitId, String courseId,
-                                String token, int played, int delta, String uuid) throws Exception {
-        String ts = java.time.Duration.ofSeconds(Math.min(v.videoSec(), played)).toString(); // 0:01:40
-        List<Object> raw = new ArrayList<>();
-        raw.add(recruitId);
-        raw.add(v.lessonId());
-        raw.add(v.entryId());      // video.id (small lesson id)
-        raw.add(v.videoId());      // video.videoId
-        raw.add(v.chapterId());
-        raw.add("0");
-        raw.add(delta);
-        raw.add(played);
-        raw.add(ts);
-        raw.add(uuid + "zhs");     // 必须是 zhs 后缀
-        String sdsew = new EvEncode("zzpttjd").encode(raw);
-        WatchPoint wp = new WatchPoint();
-        wp.add(played);
-        String ewssw = wp.get();
-        String data = "{\"ewssw\":\"" + ewssw + "\",\"sdsew\":\"" + sdsew
-                + "\",\"zwsds\":\"" + token + "\",\"courseId\":" + courseId + "}";
-        Map<String, Object> o = zhidaoQuery(STUDY + "/gateway/t/v1/learning/saveDatabaseIntervalTimeV2", data);
-        backend.log("dim", "进度上报 " + v.videoId() + " " + played + "s → code=" + Json.num(o, "code", -999));
     }
 
     /** 刷单个知到视频：把 played 从 0 推到 video_sec*0.91。 */

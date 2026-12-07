@@ -3,6 +3,7 @@
 line-length = 110
 exclude = [
     "app/backend/platforms/chaoxing",   # 上游 GPL 源码，保持原样
+    "upstream",                         # 上游源码留档，保持原样
     "build",
     "dist",
 ]

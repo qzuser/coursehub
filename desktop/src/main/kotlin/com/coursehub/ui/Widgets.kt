@@ -59,12 +59,6 @@ fun Subtitle(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier = modifier, style = SaltTheme.textStyles.sub, color = T.c("subText"))
 }
 
-@OptIn(UnstableSaltUiApi::class)
-@Composable
-fun Body(text: String, modifier: Modifier = Modifier, color: Color = T.c("text"), maxLines: Int = Int.MAX_VALUE) {
-    Text(text, modifier = modifier, style = SaltTheme.textStyles.main, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
-}
-
 @Composable
 fun Caption(text: String, modifier: Modifier = Modifier) {
     Text(
@@ -74,14 +68,6 @@ fun Caption(text: String, modifier: Modifier = Modifier) {
         fontWeight = FontWeight.SemiBold,
         color = T.c("subText")
     )
-}
-
-@OptIn(UnstableSaltUiApi::class)
-@Composable
-fun SurfaceCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = modifier, color = T.c("surface")) {
-        Column(content = content)
-    }
 }
 
 @OptIn(UnstableSaltUiApi::class)

@@ -5,7 +5,7 @@ package com.coursehub.backend.core;
  * 依据实测（见 README）：智慧树怕并发不怕倍速、学习通反过来、职教居中。
  */
 public final class BrushProfile {
-    private static final BrushProfile ZHS = new BrushProfile("智慧树", 1, 4.0, 1, 1);
+    private static final BrushProfile ZHS = new BrushProfile("智慧树", 1, 100.0, 1, 1);
     private static final BrushProfile ICVE = new BrushProfile("智慧职教", 3, 1.0, 2, 4);
     private static final BrushProfile CX = new BrushProfile("学习通", 4, 1.0, 4, 8);
 
@@ -41,7 +41,8 @@ public final class BrushProfile {
         if (!allowsSpeed()) return 1.0;
         double v = cfg != null ? cfg.getDouble("plats", platformKey() + "_speed", defaultSpeed) : defaultSpeed;
         if (v <= 0) v = defaultSpeed;
-        return Math.max(1.0, Math.min(20.0, v));
+        int max = this == ZHS ? 100 : 20;
+        return Math.max(1.0, Math.min(max, v));
     }
 
     private String platformKey() {

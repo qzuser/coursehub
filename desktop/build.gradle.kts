@@ -1,4 +1,4 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+﻿import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     kotlin("jvm") version "2.4.20"
@@ -21,6 +21,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
     implementation("org.jsoup:jsoup:1.18.3")
+    testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
 }
 
 tasks.register<JavaExec>("dumpCards") {
@@ -41,7 +43,7 @@ tasks.register<JavaExec>("dumpPoint") {
 
 tasks.register<JavaExec>("apiServer") {
     group = "application"
-    description = "启动 CourseHub REST API（本地 HTTP）"
+    description = "鍚姩 CourseHub REST API锛堟湰鍦?HTTP锛?
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.coursehub.backend.core.ApiMain")
     jvmArgs("-Dfile.encoding=UTF-8")
@@ -50,7 +52,7 @@ tasks.register<JavaExec>("apiServer") {
 
 tasks.register<JavaExec>("backendCheck") {
     group = "verification"
-    description = "运行 Java 后端自检，打印真实登录态与课程"
+    description = "杩愯 Java 鍚庣鑷锛屾墦鍗扮湡瀹炵櫥褰曟€佷笌璇剧▼"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.coursehub.backend.BackendCheck")
     args(project.file("..").absolutePath)
@@ -60,14 +62,15 @@ tasks.register<JavaExec>("backendCheck") {
 compose.desktop {
     application {
         mainClass = "com.coursehub.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dsun.java2d.uiScale.enabled=true")
+        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-Dsun.java2d.uiScale.enabled=true",
+            "-Dcoursehub.root=\$APPDIR")
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
-            packageName = "刷课中枢"
+            packageName = "鍒疯涓灑"
             packageVersion = "0.12.0"
-            description = "刷课中枢 · 三平台刷课与作业"
-            vendor = "刷课中枢"
+            description = "鍒疯涓灑 路 涓夊钩鍙板埛璇句笌浣滀笟"
+            vendor = "鍒疯涓灑"
             modules("java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.httpserver")
             windows {
                 iconFile.set(project.file("app.ico"))
@@ -79,3 +82,4 @@ compose.desktop {
         }
     }
 }
+

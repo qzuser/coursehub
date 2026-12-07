@@ -1,6 +1,7 @@
 package com.coursehub.web.module;
 
 import com.coursehub.backend.core.Backend;
+import com.coursehub.backend.core.Profiles;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,7 +17,10 @@ public final class AccountManager {
     public AccountManager(Path root) { this.root = root; }
 
     public Backend backend(String slug) {
-        return backends.computeIfAbsent(slug, k -> new Backend(root, (lvl, msg) -> {}));
+        // 每个 Backend 固定到自己的档案，避免服务层读全局 current.txt 串号。
+        if (!Profiles.isValidSlug(slug)) slug = "default";
+        String key = slug;
+        return backends.computeIfAbsent(key, k -> new Backend(root, (lvl, msg) -> {}, k));
     }
 
     public Backend current(java.util.function.Consumer<String> logSink) {
@@ -61,12 +65,15 @@ public final class AccountManager {
     /** 删除账号（连带登录态和配置）。当前档案/最后一个不可删。 */
     public boolean delete(String slug) {
         try {
+            if (!Profiles.isValidSlug(slug)) return false;
             var b = new Backend(root, null);
             String current = b.currentProfile();
             if (slug.equals(current)) return false;
             if (b.listProfiles().size() <= 1) return false;
-            Path dir = b.profiles().profilesDir().resolve(slug);
-            if (!java.nio.file.Files.exists(dir)) return false;
+            Path base = b.profiles().profilesDir().normalize();
+            Path dir = base.resolve(slug).normalize();
+            // 双保险：slug 合法 + 解析结果必须仍在 profilesDir 下，杜绝越界删除。
+            if (!dir.startsWith(base) || !java.nio.file.Files.isDirectory(dir)) return false;
             try (var st = java.nio.file.Files.walk(dir)) {
                 st.sorted(Comparator.reverseOrder()).forEach(p -> {
                     try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) {}

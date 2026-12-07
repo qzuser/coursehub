@@ -20,9 +20,17 @@ public final class CxLogin {
     private static final String AES_KEY = "u2oh6Vu^HWe4_AES";
     private final Backend backend;
     private final ConcurrentHashMap<String, Session> sessions = new ConcurrentHashMap<>();
+    private static final long SESSION_TTL_MS = 30L * 60 * 1000;
+    private static final int MAX_SESSIONS = 32;
+    private final ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "cx-qr-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     public static final class Session {
         public final String id, slug, platform;
+        public final long created = System.currentTimeMillis();
         public volatile String qrBase64 = "", state = "waiting", message = "";
         public Session(String id, String slug, String platform) {
             this.id = id; this.slug = slug; this.platform = platform;
@@ -34,6 +42,13 @@ public final class CxLogin {
     }
 
     public CxLogin(Backend backend) { this.backend = backend; }
+
+    private void cleanExpired() {
+        long now = System.currentTimeMillis();
+        for (var e : sessions.entrySet()) {
+            if (now - e.getValue().created > SESSION_TTL_MS) sessions.remove(e.getKey(), e.getValue());
+        }
+    }
 
     /** 账号密码登录，返回 {ok, message}。 */
     public Map<String, Object> loginPassword(String slug, String username, String password) {
@@ -63,15 +78,27 @@ public final class CxLogin {
     public Session startQr(String slug) {
         String id = "CXQ" + System.currentTimeMillis() + "-" + (int)(Math.random()*1000);
         Session s = new Session(id, slug, "chaoxing");
+        cleanExpired();
+        if (sessions.size() >= MAX_SESSIONS) {
+            sessions.entrySet().stream()
+                    .min(Comparator.comparingLong(e -> e.getValue().created))
+                    .ifPresent(e -> sessions.remove(e.getKey()));
+        }
         sessions.put(id, s);
-        new Thread(() -> runQr(s), "cx-qr-" + id).start();
+        pool.execute(() -> runQr(s));
         for (int i = 0; i < 80 && s.qrBase64.isEmpty() && s.state.equals("waiting"); i++) {
             try { Thread.sleep(100); } catch (InterruptedException e) { break; }
         }
         return s;
     }
 
-    public Session poll(String id) { return sessions.get(id); }
+    public Session poll(String id) {
+        cleanExpired();
+        return sessions.get(id);
+    }
+
+    /** 会话被淘汰/过期后，后台轮询任务应立即退出，避免占用线程池队列。 */
+    private boolean isActive(Session s) { return sessions.get(s.id) == s; }
 
     private void runQr(Session s) {
         Http http = new Http();
@@ -85,7 +112,9 @@ public final class CxLogin {
             fetchQr(http, s, uuid);
             // 3) 轮询 getauthstatus/v2（3s × 50）
             for (int i = 0; i < 50; i++) {
+                if (!isActive(s)) return;  // 会话已被淘汰/TTL 清理，停止后台轮询
                 Thread.sleep(3000);
+                if (!isActive(s)) return;
                 String form = "enc=" + enc(enc) + "&uuid=" + enc(uuid)
                         + "&doubleFactorLogin=0&forbidotherlogin=0";
                 Http.Resp r = http.postForm(PASSPORT + "/getauthstatus/v2", form,

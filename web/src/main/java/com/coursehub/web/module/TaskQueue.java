@@ -37,9 +37,24 @@ public final class TaskQueue {
         Task t = new Task(id, name, account, body);
         tasks.put(id, t);
         pool.submit(() -> {
-            t.status = "running";
-            try { body.accept(t); t.status = "done"; t.progress = 100; }
-            catch (Exception e) { t.status = "failed"; t.message = e.getClass().getSimpleName()+": "+e.getMessage(); }
+            synchronized (t) {
+                if (!t.status.equals("cancelled")) t.status = "running";
+            }
+            try {
+                body.accept(t);
+                // 取消后任务体仍会跑完（不打断刷课协议），但终态不能被覆盖回 done。
+                synchronized (t) {
+                    if (!t.status.equals("cancelled")) { t.status = "done"; t.progress = 100; }
+                }
+            }
+            catch (Exception e) {
+                synchronized (t) {
+                    if (!t.status.equals("cancelled")) {
+                        t.status = "failed";
+                        t.message = e.getClass().getSimpleName()+": "+e.getMessage();
+                    }
+                }
+            }
             finally { t.future.complete(null); }
         });
         return t;
@@ -47,8 +62,12 @@ public final class TaskQueue {
 
     public boolean cancel(String id) {
         Task t = tasks.get(id);
-        if (t == null || t.status.equals("done") || t.status.equals("failed")) return false;
-        t.status = "cancelled"; return true;
+        if (t == null) return false;
+        synchronized (t) {
+            if (!t.status.equals("queued") && !t.status.equals("running")) return false;
+            t.status = "cancelled";
+            return true;
+        }
     }
 
     public List<Map<String, Object>> list(String status) {

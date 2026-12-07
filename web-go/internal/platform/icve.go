@@ -32,11 +32,11 @@ type Icve struct {
 	ssoToken    string
 	portalToken string
 	aiToken     string
+	root        string
 }
 
-// NewIcve 创建服务实例。
-func NewIcve() *Icve {
-	return &Icve{http: core.NewHttp()}
+func NewIcveRoot(root string) *Icve {
+	return &Icve{http: core.NewHttp(), root: root}
 }
 
 // cell 课件任务（刷课 / 作业扫描共用）。
@@ -175,8 +175,13 @@ func (s *Icve) aiHeaders() map[string]string {
 
 // LoadAuth 从 profiles/<slug>/state/session.json 读 sso_token，再换票（auth/passLogin + uc/passLogin）。
 func (s *Icve) LoadAuth(slug string) error {
+	return s.LoadAuthRoot("", slug)
+}
+
+func (s *Icve) LoadAuthRoot(root, slug string) error {
+	s.root = root
 	s.slug = slug
-	path := filepath.Join("profiles", slug, "state", "session.json")
+	path := stateFilePath(root, slug, "", "session.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("读取登录态失败：%w", err)
@@ -189,9 +194,11 @@ func (s *Icve) LoadAuth(slug string) error {
 	return s.login()
 }
 
-// SaveToken 写 profiles/<slug>/state/session.json，保存 sso_token 与保存时间。
-func SaveToken(slug, token string) error {
-	dir := filepath.Join("profiles", slug, "state")
+func SaveTokenRoot(root, slug, token string) error {
+	if !core.ValidSlug(slug) {
+		return fmt.Errorf("无效的档案名：%q", slug)
+	}
+	dir := filepath.Dir(stateFilePath(root, slug, "", "session.json"))
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
