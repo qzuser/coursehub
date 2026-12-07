@@ -43,7 +43,7 @@ tasks.register<JavaExec>("dumpPoint") {
 
 tasks.register<JavaExec>("apiServer") {
     group = "application"
-    description = "鍚姩 CourseHub REST API锛堟湰鍦?HTTP锛?
+    description = "Start CourseHub REST API (local HTTP)"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.coursehub.backend.core.ApiMain")
     jvmArgs("-Dfile.encoding=UTF-8")

@@ -126,6 +126,7 @@ internal fun CoursesPage(state: AppState) {
             icon = Icons.Outlined.PlayCircle
         )
     }
+    TaskProgressCard(state)
     Card(modifier = Modifier.fillMaxWidth(), color = T.c("surface")) {
         Column(Modifier.padding(12.dp)) {
             when {

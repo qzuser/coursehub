@@ -70,6 +70,7 @@ internal fun OverviewPage(state: AppState) {
     val loggedInCount = if (state.loginZhS || state.loginIcve || state.loginCx) 1 else 0
     // 账号卡片：切换当前档案，switchProfile 会自动刷新登录态与课程
     AccountCard(state)
+    TaskProgressCard(state)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         MetricCard("课程总数", "${state.courses.size}", "三平台合计", Icons.Outlined.School, T.c("highlight"), Modifier.weight(1f))
         MetricCard("待做作业", "—", "在作业页扫描", Icons.Outlined.AssignmentTurnedIn, T.c("warning"), Modifier.weight(1f))

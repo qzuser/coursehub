@@ -174,6 +174,7 @@ internal fun HomeworkPage(state: AppState) {
             }
         }
     }
+    // 做作业按钮 + 实时进度面板
     Row(modifier = Modifier.fillMaxWidth()) {
         AppButton(
             "做选中作业（会真实提交）",
@@ -182,6 +183,7 @@ internal fun HomeworkPage(state: AppState) {
             modifier = Modifier.fillMaxWidth()
         )
     }
+    TaskProgressCard(state)
 }
 @OptIn(UnstableSaltUiApi::class)
 @Composable

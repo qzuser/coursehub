@@ -47,6 +47,21 @@ class AppState {
     var backendStatus by mutableStateOf("就绪")
     var busy by mutableStateOf(false)
 
+    /** 可视化任务进度：刷课/作业回调只写日志，这里同步维护 UI 可读状态。 */
+    data class TaskProgress(
+        val kind: String = "",        // "brush" / "homework" / ""
+        val running: Boolean = false,
+        val taskName: String = "",
+        val detail: String = "",
+        val coursePct: Int = 0,
+        val doneCount: Int = 0,
+        val totalCount: Int = 0,
+        val courseIndex: Int = 0,
+        val courseTotal: Int = 0,
+        val overallPct: Int = 0
+    )
+    var taskProgress by mutableStateOf(TaskProgress())
+
     // 真实数据
     var loginZhS by mutableStateOf(false)
     var loginIcve by mutableStateOf(false)
@@ -459,11 +474,19 @@ class AppState {
         val picked = courses.filter { it.key in selectedCourses }
         if (picked.isEmpty()) { showToast("请先勾选要刷的课程"); return }
         busy = true
-        showToast("开始刷 ${picked.size} 门课，进度见日志页")
+        taskProgress = TaskProgress(kind = "brush", running = true, courseTotal = picked.size,
+            overallPct = 0, courseIndex = 0, taskName = "准备中…")
+        showToast("开始刷 ${picked.size} 门课，进度见日志页与进度面板")
         log("warn", "刷课启动：${picked.joinToString("、") { it.name }}")
         scope.launch(Dispatchers.IO) {
             val b = activeBackend()
-            for (c in picked) {
+            val progressRegex = Regex("(\\d+)\\s*/\\s*(\\d+)")
+            for ((idx, c) in picked.withIndex()) {
+                val ci = idx + 1
+                launch(Dispatchers.Main) {
+                    taskProgress = taskProgress.copy(courseIndex = ci, courseTotal = picked.size,
+                        taskName = c.name, detail = "", coursePct = 0, overallPct = 0)
+                }
                 try {
                     val plat = when (c.platform) {
                         "智慧树" -> "zhs"; "智慧职教" -> "icve"; "学习通" -> "chaoxing"; else -> "zhs"
@@ -472,6 +495,26 @@ class AppState {
                     if (row == null) { log("err", "找不到课程：${c.name}"); continue }
                     b.brush(plat, listOf(row)) { name, pct, detail ->
                         log("info", "[$name] ${pct.toInt()}% $detail")
+                        val m = progressRegex.find(detail)
+                        val done = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        val total = m?.groupValues?.getOrNull(2)?.toIntOrNull()
+                        launch(Dispatchers.Main) {
+                            val prev = taskProgress
+                            val cp = pct.toInt().coerceIn(0, 100)
+                            val d = if (done != null && total != null) done else prev.doneCount
+                            val t = if (done != null && total != null) total else prev.totalCount
+                            val overall = if (prev.courseTotal > 0)
+                                (((prev.courseIndex - 1) * 100 + cp) / prev.courseTotal).coerceIn(0, 100)
+                            else 0
+                            taskProgress = prev.copy(
+                                kind = "brush", running = true,
+                                taskName = if (name.isNotBlank()) name else prev.taskName,
+                                detail = detail, coursePct = cp,
+                                doneCount = d, totalCount = t,
+                                courseIndex = if (prev.courseIndex > 0) prev.courseIndex else ci,
+                                courseTotal = prev.courseTotal, overallPct = overall
+                            )
+                        }
                     }
                 } catch (e: Exception) {
                     log("err", "刷 ${c.name} 失败：${e.message}")
@@ -479,6 +522,7 @@ class AppState {
             }
             launch(Dispatchers.Main) {
                 busy = false
+                taskProgress = taskProgress.copy(running = false, overallPct = 100)
                 showToast("刷课流程结束")
             }
         }
@@ -529,18 +573,44 @@ class AppState {
         val picked = homework.filter { it.key in selectedHomework }
         if (picked.isEmpty()) { showToast("请先勾选要做的作业"); return }
         busy = true
-        showToast("开始做 ${picked.size} 份作业，进度见日志页")
+        taskProgress = TaskProgress(kind = "homework", running = true, courseTotal = picked.size,
+            overallPct = 0, courseIndex = 0, taskName = "准备中…")
+        showToast("开始做 ${picked.size} 份作业，进度见日志页与进度面板")
         log("warn", "作业提交启动：${picked.joinToString("、") { it.title }}")
         scope.launch(Dispatchers.IO) {
+            val progressRegex = Regex("(\\d+)\\s*/\\s*(\\d+)")
             try {
                 activeBackend().doHomework(picked.map { it.key }) { name, pct, detail ->
                     log("info", "[$name] ${pct.toInt()}% $detail")
+                    val m = progressRegex.find(detail)
+                    val done = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val total = m?.groupValues?.getOrNull(2)?.toIntOrNull()
+                    launch(Dispatchers.Main) {
+                        val prev = taskProgress
+                        val cp = pct.toInt().coerceIn(0, 100)
+                        val d = if (done != null && total != null) done else prev.doneCount
+                        val t = if (done != null && total != null) total else prev.totalCount
+                        // name 可能对应课程名或作业标题，尝试匹配以推进课程索引
+                        val matched = picked.indexOfFirst { it.title == name || it.courseName == name || it.key == name }
+                        val ci = if (matched >= 0) matched + 1 else if (prev.courseIndex > 0) prev.courseIndex else 1
+                        val overall = if (prev.courseTotal > 0)
+                            (((ci - 1) * 100 + cp) / prev.courseTotal).coerceIn(0, 100)
+                        else 0
+                        taskProgress = prev.copy(
+                            kind = "homework", running = true,
+                            taskName = if (name.isNotBlank()) name else prev.taskName,
+                            detail = detail, coursePct = cp,
+                            doneCount = d, totalCount = t,
+                            courseIndex = ci, courseTotal = prev.courseTotal, overallPct = overall
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 log("err", "作业提交失败：${e.message}")
             }
             launch(Dispatchers.Main) {
                 busy = false
+                taskProgress = taskProgress.copy(running = false, overallPct = 100)
                 showToast("作业流程结束")
             }
         }

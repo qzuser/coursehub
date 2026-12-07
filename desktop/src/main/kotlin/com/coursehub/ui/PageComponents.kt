@@ -96,3 +96,66 @@ internal fun SectionCard(title: String, subtitle: String, content: @Composable C
         }
     }
 }
+
+/** 可视化实时进度面板：刷课/作业不必看日志也能看到当前跑到哪。 */
+@OptIn(UnstableSaltUiApi::class)
+@Composable
+internal fun TaskProgressCard(state: com.coursehub.AppState) {
+    val p = state.taskProgress
+    Card(modifier = Modifier.fillMaxWidth(), color = T.c("surface")) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val title = when (p.kind) {
+                "brush" -> "正在刷课"
+                "homework" -> "正在做作业"
+                else -> "暂无任务"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold, color = T.c("text"))
+                if (p.running) StatusPill("进行中", T.c("highlight"))
+            }
+
+            if (p.kind.isEmpty()) {
+                Text("开始刷课或做作业后，这里会实时显示进度。",
+                    style = SaltTheme.textStyles.sub, color = T.c("subText"))
+            } else if (!p.running) {
+                Text("上次任务已完成：${if (p.kind == "brush") "刷课" else "做作业"} · ${p.taskName}",
+                    style = SaltTheme.textStyles.sub, color = T.c("success"))
+            } else {
+                // 总进度：((courseIndex-1)*100 + coursePct)/courseTotal
+                ProgressRow(
+                    label = "总进度 ${p.overallPct}%（第 ${p.courseIndex}/${p.courseTotal} 门）",
+                    pct = p.overallPct,
+                    tone = T.c("highlight")
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(p.taskName, fontWeight = FontWeight.Medium, color = T.c("text"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ProgressRow(
+                    label = "课程进度 ${p.coursePct}%",
+                    pct = p.coursePct,
+                    tone = T.c("success")
+                )
+                if (p.detail.isNotBlank()) {
+                    Text(p.detail, style = SaltTheme.textStyles.sub, color = T.c("subText"),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (p.totalCount > 0) {
+                    Text("已完成 ${p.doneCount}/${p.totalCount}",
+                        style = SaltTheme.textStyles.sub, color = T.c("highlight"))
+                }
+            }
+        }
+    }
+}
+
+/** 一条标签 + 进度条，复用 CourseRow 的圆角条形视觉。 */
+@Composable
+private fun ProgressRow(label: String, pct: Int, tone: Color) {
+    Text(label, style = SaltTheme.textStyles.sub, color = T.c("subText"))
+    Spacer(Modifier.height(5.dp))
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(T.c("stroke"))) {
+        Box(
+            Modifier.fillMaxWidth((pct.coerceIn(0, 100) / 100f)).fillMaxHeight()
+                .clip(RoundedCornerShape(50)).background(tone)
+        )
+    }
+}
