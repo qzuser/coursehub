@@ -293,36 +293,38 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
     }
 
     /** 刷单个视频任务：ananas/status 拿 dtoken → multimedia/log 上报到 duration。 */
+    private static final String VIDEO_REFERER =
+            "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842";
+
     private boolean studyVideo(CXJob job, String courseId, String clazzId, String cpi) {
-        try {
-            String fid = http.cookie("fid");
-            if (fid.isEmpty()) fid = "1024";
-            Http.Resp st = http.get("https://mooc1.chaoxing.com/ananas/status/" + job.objectid()
-                    + "?k=" + fid + "&flag=normal");
-            Map<String, Object> so = Json.obj(Json.parse(st.body()));
-            String dtoken = Json.str(so, "dtoken");
-            long duration = Json.num(so, "duration", 0);
-            if (dtoken.isEmpty() || duration <= 0) return false;
-            String userid = http.cookie("_uid");
-            if (userid.isEmpty()) userid = http.cookie("UID");
-            String enc = cxEnc(clazzId, userid, job.jobid(), job.objectid(), duration, duration);
-            // rt 从 otherinfo 取（-rt_d → 0.9, -rt_1 → 1），默认 0.9
-            String rt = "0.9";
-            Matcher rtm = Pattern.compile("-rt_([1d])").matcher(job.otherinfo());
-            if (rtm.find()) rt = rtm.group(1).equals("1") ? "1" : "0.9";
-            String url = "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + cpi + "/" + dtoken
-                    + "?clazzId=" + clazzId + "&playingTime=" + duration + "&duration=" + duration
-                    + "&clipTime=0_" + duration + "&objectId=" + job.objectid()
-                    + "&otherInfo=" + enc(job.otherinfo()) + "&courseId=" + courseId
-                    + "&jobid=" + job.jobid() + "&userid=" + userid + "&isdrag=4"
-                    + "&view=pc&enc=" + enc + "&dtype=Video&rt=" + rt + "&_t=" + System.currentTimeMillis();
-            Http.Resp rr = http.get(url, Map.of("Referer",
-                    "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842"));
-            if (rr.status() == 200) {
-                return Json.obj(Json.parse(rr.body())).get("isPassed") == Boolean.TRUE;
+        String userid = http.cookie("_uid");
+        if (userid.isEmpty()) userid = http.cookie("UID");
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                String fid = http.cookie("fid");
+                if (fid.isEmpty()) fid = "1024";
+                Http.Resp st = http.get("https://mooc1.chaoxing.com/ananas/status/" + job.objectid()
+                                + "?k=" + fid + "&flag=normal", Map.of("Referer", VIDEO_REFERER));
+                Map<String, Object> so = Json.obj(Json.parse(st.body()));
+                String dtoken = Json.str(so, "dtoken");
+                long duration = Json.num(so, "duration", 0);
+                if (dtoken.isEmpty() || duration <= 0) return false;
+                String enc = cxEnc(clazzId, userid, job.jobid(), job.objectid(), duration, duration);
+                String url = "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + cpi + "/" + dtoken
+                        + "?clazzId=" + clazzId + "&playingTime=" + duration + "&duration=" + duration
+                        + "&clipTime=0_" + duration + "&objectId=" + job.objectid()
+                        + "&otherInfo=" + enc(job.otherinfo()) + "&courseId=" + courseId
+                        + "&jobid=" + job.jobid() + "&userid=" + userid + "&isdrag=4"
+                        + "&view=pc&enc=" + enc + "&dtype=Video";
+                Http.Resp rr = http.get(url, Map.of("Referer", VIDEO_REFERER));
+                if (rr.status() == 200) {
+                    boolean passed = isPassed(Json.obj(Json.parse(rr.body())).get("isPassed"));
+                    if (passed) return true;
+                }
+                if (attempt < 2) Thread.sleep(1500 + attempt * 1500);   // 403 时刷新 dtoken 重试（参考上游）
+            } catch (Exception e) {
+                backend.log("dim", "视频上报异常：" + e.getMessage());
             }
-        } catch (Exception e) {
-            backend.log("dim", "视频上报异常：" + e.getMessage());
         }
         return false;
     }
@@ -439,36 +441,61 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
      */
     private int[] decodeVideoProgress(String html, String courseId, String clazzId, String cpi) {
         Document doc = Jsoup.parse(html);
-        int total = 0, done = 0;
-        Pattern cpiP = Pattern.compile("cpi=(.*?)&");
-        // 从页面拿 enc（cards 可能需要）
+        double doneAcc = 0;
+        int total = 0;
         for (Element unit : doc.select("div.chapter_unit")) {
             for (Element li : unit.select("li")) {
                 Element div = li.selectFirst("div[id]");
                 if (div == null || !div.attr("id").matches("cur\\d{1,20}")) continue;
                 total++;
-                // 已完成标记
-                boolean passed = li.selectFirst("div.catalog_state.icon_yiwanc") != null;
-                if (passed) { done++; continue; }
-                // 有待完成任务点：展开 cards 看视频是否都看完
-                Element jobCount = li.selectFirst("input.knowledgeJobCount");
-                if (jobCount == null) continue;
                 String knowId = "";
                 Element cb = li.selectFirst("input[type=checkbox][value]");
                 if (cb != null) knowId = cb.attr("value");
-                if (knowId.isEmpty()) continue;
+                if (knowId.isEmpty()) {
+                    // 没有 cards 入口：用章节整体标记兜底
+                    if (li.selectFirst("div.catalog_state.icon_yiwanc") != null) doneAcc += 1;
+                    continue;
+                }
                 try {
                     String url = "https://mooc1.chaoxing.com/mooc-ans/knowledge/cards?clazzid=" + clazzId
                             + "&courseid=" + courseId + "&knowledgeid=" + knowId + "&ut=s&cpi=" + cpi
                             + "&v=2025-0424-1038-3&mooc2=1&num=0";
                     Http.Resp cr = http.get(url);
-                    if (videosAllPassed(cr.body())) done++;
+                    // 只看 video/document/live 任务点，workid 作业不参与——按视频完成比例计入
+                    doneAcc += videoPassedRatio(cr.body());
                 } catch (Exception e) {
-                    // 展开失败保守算未完成
+                    // 展开失败：章节整体标记兜底
+                    if (li.selectFirst("div.catalog_state.icon_yiwanc") != null) doneAcc += 1;
                 }
             }
         }
-        return new int[]{total, done};
+        return new int[]{total, (int) Math.round(doneAcc)};
+    }
+
+    /** isPassed 宽松判定：服务端可能返回 boolean / "true" / "1" / 1。 */
+    private boolean isPassed(Object v) {
+        if (v == null) return false;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() == 1;
+        String s = String.valueOf(v);
+        return s.equalsIgnoreCase("true") || s.equals("1");
+    }
+
+    /** cards HTML 里 video/document/live 的完成比例（0.0~1.0）；无视频任务点返回 0。 */
+    private double videoPassedRatio(String cardsHtml) {
+        Matcher m = Pattern.compile("mArg\\s*=\\s*(\\{.*?\\});", Pattern.DOTALL).matcher(cardsHtml);
+        if (!m.find()) return 0;
+        Map<String, Object> marg = Json.obj(Json.parse(m.group(1)));
+        int videoTotal = 0, videoPassed = 0;
+        for (Object o : Json.arr(marg.get("attachments"))) {
+            Map<String, Object> card = Json.obj(o);
+            String type = Json.str(card, "type").toLowerCase();
+            if (type.equals("video") || type.equals("document") || type.equals("live")) {
+                videoTotal++;
+                if (isPassed(card.get("isPassed"))) videoPassed++;
+            }
+        }
+        return videoTotal > 0 ? (double) videoPassed / videoTotal : 0;
     }
 
     /** 从 cards HTML 的 mArg 里解析 attachments；video/document 是否全部 isPassed。 */
@@ -483,7 +510,7 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
             String type = Json.str(card, "type").toLowerCase();
             if (type.equals("video") || type.equals("document") || type.equals("live")) {
                 videoTotal++;
-                if (Boolean.TRUE.equals(card.get("isPassed"))) videoPassed++;
+                if (isPassed(card.get("isPassed"))) videoPassed++;
             }
             // workid 类型（作业）完全忽略
         }

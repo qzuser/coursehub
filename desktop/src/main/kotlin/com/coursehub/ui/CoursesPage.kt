@@ -66,7 +66,7 @@ import java.util.Base64
 @Composable
 internal fun CoursesPage(state: AppState) {
     var filter by androidx.compose.runtime.remember { mutableStateOf("全部") }
-    var onlyUndone by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var onlyUndone by androidx.compose.runtime.remember { mutableStateOf(true) }
     // 值仍是"全部"，只是给用户看到的文字改成"全部课程"
     val filters = listOf("全部课程" to "全部", "智慧树" to "智慧树", "智慧职教" to "智慧职教", "学习通" to "学习通")
     Row(

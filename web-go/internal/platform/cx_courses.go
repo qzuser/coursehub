@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"coursehub/internal/core"
@@ -199,27 +200,25 @@ func (s *Chaoxing) decodeVideoProgress(courseID, clazzID, cpi string) (int, int,
 	if err != nil {
 		return 0, 0, err
 	}
-	total, done := 0, 0
+	total, doneAcc := 0, 0.0
 	for _, li := range reLiBlock.FindAllString(r.Body, -1) {
 		if !reCurID.MatchString(li) {
 			continue
 		}
 		total++
-		if strings.Contains(li, "catalog_state") && strings.Contains(li, "icon_yiwanc") {
-			done++
-			continue
-		}
-		if !strings.Contains(li, "knowledgeJobCount") {
-			continue
-		}
 		knowID := checkboxValue(li)
 		if knowID == "" {
+			if strings.Contains(li, "catalog_state") && strings.Contains(li, "icon_yiwanc") {
+				doneAcc++
+			}
 			continue
 		}
 		cr, err := s.http.Get(cardsPageURL(clazzID, courseID, knowID, cpi, "0"), nil)
-		if err == nil && videosAllPassed(cr.Body) {
-			done++
+		if err == nil {
+			doneAcc += videoPassedRatio(cr.Body)
+		} else if strings.Contains(li, "catalog_state") && strings.Contains(li, "icon_yiwanc") {
+			doneAcc++
 		}
 	}
-	return total, done, nil
+	return total, int(math.Round(doneAcc)), nil
 }

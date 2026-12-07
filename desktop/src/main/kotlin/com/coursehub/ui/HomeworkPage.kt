@@ -65,7 +65,7 @@ import java.util.Base64
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun HomeworkPage(state: AppState) {
-    var onlyUndone by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var onlyUndone by androidx.compose.runtime.remember { mutableStateOf(true) }
     var courseFilter by androidx.compose.runtime.remember { mutableStateOf("全部课程") }
     var courseExpanded by androidx.compose.runtime.remember { mutableStateOf(false) }
     // 当前 state.homework 中所有不同的课程名（保持首次出现顺序）

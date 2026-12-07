@@ -1,4 +1,4 @@
-﻿import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     kotlin("jvm") version "2.4.20"
@@ -52,7 +52,7 @@ tasks.register<JavaExec>("apiServer") {
 
 tasks.register<JavaExec>("backendCheck") {
     group = "verification"
-    description = "杩愯 Java 鍚庣鑷锛屾墦鍗扮湡瀹炵櫥褰曟€佷笌璇剧▼"
+    description = "Run Java backend self-check"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.coursehub.backend.BackendCheck")
     args(project.file("..").absolutePath)
@@ -67,10 +67,10 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
-            packageName = "鍒疯涓灑"
+            packageName = "閸掔柉顕虫稉顓熺亼"
             packageVersion = "0.12.0"
-            description = "鍒疯涓灑 路 涓夊钩鍙板埛璇句笌浣滀笟"
-            vendor = "鍒疯涓灑"
+            description = "Run CourseHub desktop app"
+            vendor = "閸掔柉顕虫稉顓熺亼"
             modules("java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.httpserver")
             windows {
                 iconFile.set(project.file("app.ico"))
@@ -82,4 +82,5 @@ compose.desktop {
         }
     }
 }
+
 

@@ -47,8 +47,8 @@ func cxBlockedBody(body string) bool {
 		strings.Contains(text, "访问频繁") || strings.Contains(text, "操作频繁")
 }
 
-// videosAllPassed cards 里 video/document/live 是否全部完成（workid 不计）。
-func videosAllPassed(cardsHTML string) bool {
+// videoPassedRatio cards 里 video/document/live 的完成比例（0~1，workid 不计）。
+func videoPassedRatio(cardsHTML string) float64 {
 	vt, vp := 0, 0
 	for _, o := range core.JArr(extractMArg(cardsHTML)["attachments"]) {
 		card := core.JObj(o)
@@ -60,7 +60,15 @@ func videosAllPassed(cardsHTML string) bool {
 			}
 		}
 	}
-	return vt > 0 && vp >= vt
+	if vt == 0 {
+		return 0
+	}
+	return float64(vp) / float64(vt)
+}
+
+// videosAllPassed cards 里 video/document/live 是否全部完成（workid 不计）。
+func videosAllPassed(cardsHTML string) bool {
+	return videoPassedRatio(cardsHTML) >= 1
 }
 
 // pendingWorks 从 cards mArg 中列出未完成的 workid 作业标题。
