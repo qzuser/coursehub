@@ -180,9 +180,9 @@ func (s *Chaoxing) studyVideoWithRetry(job cxJob, courseID, clazzID, cpi string,
 	if userid == "" {
 		userid = s.http.Cookie("UID")
 	}
-	rt := "0.9"
-	if m := reRT.FindStringSubmatch(job.OtherInfo); len(m) >= 2 && m[1] == "1" {
-		rt = "1"
+	rts := []string{"0.9", "1"}
+	if m := reRT.FindStringSubmatch(job.OtherInfo); len(m) >= 2 {
+		if m[1] == "1" { rts = []string{"1"} } else { rts = []string{"0.9"} }
 	}
 	for attempt := 0; attempt <= retries; attempt++ {
 		st, err := s.http.Get("https://mooc1.chaoxing.com/ananas/status/"+job.ObjectID+"?k="+fid+"&flag=normal", nil)
@@ -203,28 +203,21 @@ func (s *Chaoxing) studyVideoWithRetry(job cxJob, courseID, clazzID, cpi string,
 			return false
 		}
 		enc := cxEnc(clazzID, userid, job.JobID, job.ObjectID, duration, duration)
-		u := fmt.Sprintf("https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/%s/%s?clazzId=%s"+
-			"&playingTime=%d&duration=%d&clipTime=0_%d&objectId=%s&otherInfo=%s&courseId=%s"+
-			"&jobid=%s&userid=%s&isdrag=4&view=pc&enc=%s&dtype=Video&rt=%s%s&_t=%d",
-			cpi, dtoken, clazzID, duration, duration, duration, job.ObjectID, url.QueryEscape(job.OtherInfo),
-			courseID, job.JobID, userid, enc, rt, videoExtraParams(job), time.Now().UnixMilli())
-		rr, err := s.http.Get(u, map[string]string{
-			"Referer": "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842",
-		})
-		if err != nil || rr.Status != 200 {
-			if rr.Status == 403 || err != nil {
-				cb("诊断", 0, fmt.Sprintf("视频上报被拦截 jobid=%s attempt=%d/%d status=%d err=%v", job.JobID, attempt+1, retries+1, rr.Status, err))
-				time.Sleep(time.Duration(2+attempt*2) * time.Second)
-				continue
+		for _, rt := range rts {
+			u := fmt.Sprintf("https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/%s/%s?clazzId=%s"+
+				"&playingTime=%d&duration=%d&clipTime=0_%d&objectId=%s&otherInfo=%s&courseId=%s"+
+				"&jobid=%s&userid=%s&isdrag=4&view=pc&enc=%s&dtype=Video&rt=%s%s&_t=%d",
+				cpi, dtoken, clazzID, duration, duration, duration, job.ObjectID, url.QueryEscape(job.OtherInfo),
+				courseID, job.JobID, userid, enc, rt, videoExtraParams(job), time.Now().UnixMilli())
+			rr, err := s.http.Get(u, map[string]string{
+				"Referer": "https://mooc1.chaoxing.com/ananas/modules/video/index.html?v=2025-0725-1842",
+			})
+			if err == nil && rr.Status == 200 {
+				result := core.JObj(core.Parse(rr.Body))
+				if core.JBool(result["isPassed"]) { return true }
 			}
-			cb("诊断", 0, fmt.Sprintf("视频上报失败 jobid=%s status=%d err=%v body=%s", job.JobID, rr.Status, err, cxDiagText(rr.Body)))
-			return false
 		}
-		result := core.JObj(core.Parse(rr.Body))
-		passed := core.JBool(result["isPassed"])
-		cb("诊断", 0, fmt.Sprintf("视频上报 jobid=%s duration=%d rt=%s dtoken=%s isPassed=%t body=%s",
-			job.JobID, duration, rt, cxDiagValue(dtoken), passed, cxDiagText(rr.Body)))
-		return passed
+		cb("诊断", 0, fmt.Sprintf("视频上报未通过 jobid=%s attempt=%d/%d", job.JobID, attempt+1, retries+1))
 	}
 	return false
 }

@@ -13,14 +13,19 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class AccountManager {
     private final Path root;
     private final Map<String, Backend> backends = new ConcurrentHashMap<>();
+    private final java.util.function.BiConsumer<String, String> logSink;
 
-    public AccountManager(Path root) { this.root = root; }
+    public AccountManager(Path root) { this(root, null); }
+    public AccountManager(Path root, java.util.function.BiConsumer<String, String> logSink) {
+        this.root = root;
+        this.logSink = logSink != null ? logSink : (lvl, msg) -> {};
+    }
 
     public Backend backend(String slug) {
         // 每个 Backend 固定到自己的档案，避免服务层读全局 current.txt 串号。
         if (!Profiles.isValidSlug(slug)) slug = "default";
         String key = slug;
-        return backends.computeIfAbsent(key, k -> new Backend(root, (lvl, msg) -> {}, k));
+        return backends.computeIfAbsent(key, k -> new Backend(root, logSink, k));
     }
 
     public Backend current(java.util.function.Consumer<String> logSink) {

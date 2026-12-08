@@ -292,7 +292,8 @@ function renderCoursesLocal(){
   const undone=$('cUndone').checked;
   const plat=$('cPlat').value;
   let rows=COURSE_ROWS.filter(r=>plat==='all'||r.platform===plat);
-  if(undone) rows=rows.filter(r=>!(r.total>0 && r.done>=r.total));
+  // 只看未完成：只保留有任务(total>0)且未刷完(done<total)的；无视频任务(total=0)不显示
+  if(undone) rows=rows.filter(r=>r.total>0 && r.done<r.total);
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
   if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程（可点「重新扫描」）</div>'; $('cSelCount').textContent=''; return; }
   $('cList').innerHTML=`<table><thead><tr><th style="width:32px"><input type="checkbox" onchange="document.querySelectorAll('.cchk').forEach(c=>c.checked=this.checked);updateSelCount()"></th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th></tr></thead><tbody>

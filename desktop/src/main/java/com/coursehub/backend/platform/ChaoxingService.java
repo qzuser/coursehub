@@ -310,16 +310,24 @@ public final class ChaoxingService implements PlatformService, HomeworkScanner {
                 long duration = Json.num(so, "duration", 0);
                 if (dtoken.isEmpty() || duration <= 0) return false;
                 String enc = cxEnc(clazzId, userid, job.jobid(), job.objectid(), duration, duration);
-                String url = "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + cpi + "/" + dtoken
-                        + "?clazzId=" + clazzId + "&playingTime=" + duration + "&duration=" + duration
-                        + "&clipTime=0_" + duration + "&objectId=" + job.objectid()
-                        + "&otherInfo=" + enc(job.otherinfo()) + "&courseId=" + courseId
-                        + "&jobid=" + job.jobid() + "&userid=" + userid + "&isdrag=4"
-                        + "&view=pc&enc=" + enc + "&dtype=Video";
-                Http.Resp rr = http.get(url, Map.of("Referer", VIDEO_REFERER));
-                if (rr.status() == 200) {
-                    boolean passed = isPassed(Json.obj(Json.parse(rr.body())).get("isPassed"));
-                    if (passed) return true;
+                // rt 从 otherinfo 解析（-rt_d→0.9，-rt_1→1），与上游 Python 一致；无标记则遍历 0.9/1
+                String rtFromInfo = "";
+                Matcher rtm = Pattern.compile("-rt_([1d])").matcher(job.otherinfo());
+                if (rtm.find()) rtFromInfo = rtm.group(1).equals("d") ? "0.9" : "1";
+                List<String> rts = rtFromInfo.isEmpty() ? List.of("0.9", "1") : List.of(rtFromInfo);
+                for (String rt : rts) {
+                    String url = "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + cpi + "/" + dtoken
+                            + "?clazzId=" + clazzId + "&playingTime=" + duration + "&duration=" + duration
+                            + "&clipTime=0_" + duration + "&objectId=" + job.objectid()
+                            + "&otherInfo=" + enc(job.otherinfo()) + "&courseId=" + courseId
+                            + "&jobid=" + job.jobid() + "&userid=" + userid + "&isdrag=4"
+                            + "&view=pc&enc=" + enc + "&dtype=Video"
+                            + "&rt=" + rt + "&_t=" + System.currentTimeMillis();
+                    Http.Resp rr = http.get(url, Map.of("Referer", VIDEO_REFERER));
+                    if (rr.status() == 200) {
+                        boolean passed = isPassed(Json.obj(Json.parse(rr.body())).get("isPassed"));
+                        if (passed) return true;
+                    }
                 }
                 if (attempt < 2) Thread.sleep(1500 + attempt * 1500);   // 403 时刷新 dtoken 重试（参考上游）
             } catch (Exception e) {

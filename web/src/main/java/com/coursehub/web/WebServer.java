@@ -36,7 +36,7 @@ public final class WebServer {
             addLog(lvl, msg);
         });
         this.proxies = new ProxyPool(data.resolve("proxies.json"));
-        this.accounts = new AccountManager(root);
+        this.accounts = new AccountManager(root, this::addLog);
         this.queue = new TaskQueue(4);
         this.scheduler = new Scheduler(data.resolve("schedules.json"), queue, this::dispatchSchedule);
         this.qrLogin = new QrLogin(backend);

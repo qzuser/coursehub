@@ -1,4 +1,4 @@
-﻿import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     kotlin("jvm") version "2.4.20"
@@ -48,6 +48,13 @@ tasks.register<JavaExec>("apiServer") {
     mainClass.set("com.coursehub.backend.core.ApiMain")
     jvmArgs("-Dfile.encoding=UTF-8")
     args(project.file("..").absolutePath)
+}
+
+tasks.register<JavaExec>("distTest") {
+    group = "verification"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.coursehub.backend.DistTest")
+    jvmArgs("-Dfile.encoding=UTF-8")
 }
 
 tasks.register<JavaExec>("backendCheck") {
