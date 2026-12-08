@@ -287,7 +287,8 @@ func runCXQR(s *CxQRSession) {
 		if err != nil {
 			continue
 		}
-		d := core.JObj(core.JObj(core.Parse(r.Body))["data"])
+		// 真实响应：status/type/nickname 都在顶层，没有 data 包装（登录页 JS 用 data.status/data.type）
+		d := core.JObj(core.Parse(r.Body))
 		if core.JBool(d["status"]) {
 			// 扫码确认后主动访问业务域，让服务端种全 vc3/uf 等鉴权 cookie
 			if redirect := core.JStr(d, "url"); redirect != "" {

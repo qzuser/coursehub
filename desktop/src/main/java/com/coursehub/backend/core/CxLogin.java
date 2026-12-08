@@ -149,13 +149,14 @@ public final class CxLogin {
                         + "&doubleFactorLogin=0&forbidotherlogin=0";
                 Http.Resp r = http.postForm(PASSPORT + "/getauthstatus/v2", form,
                         Map.of("Referer", PASSPORT + "/login"));
-                Map<String, Object> root = Json.obj(Json.parse(r.body()));
-                Map<String, Object> d = Json.obj(root.get("data"));
-                if (Boolean.TRUE.equals(d.get("status"))) {
+                // 真实响应：status/type/nickname 都在顶层，没有 data 包装（登录页 JS 用 data.status/data.type）
+                Map<String, Object> d = Json.obj(Json.parse(r.body()));
+                if (Json.jbool(d.get("status"))) {
                     // 扫码确认后主动访问 i.chaoxing.com，让服务端在业务域种全 vc3/uf 等鉴权 cookie
                     try {
                         String redirect = str(d.get("url"));
-                        if (!redirect.isEmpty()) http.get(redirect);
+                        if (redirect.isEmpty()) redirect = "https://i.mooc.chaoxing.com/space/index";
+                        http.get(redirect);
                         http.get("https://i.chaoxing.com/");
                     } catch (Exception ignored) {}
                     saveCookies(s.slug, http);

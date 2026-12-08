@@ -363,6 +363,45 @@ class AppState {
         } catch (e: Exception) { "失败：${e.message}" }
     }
 
+    /** 清除指定档案某平台的登录态文件，并让该档案的 Backend 重建、重读登录态。 */
+    fun clearLogin(slug: String, platform: String) {
+        val stateDir = rootDir().resolve("profiles").resolve(slug).resolve("state")
+        when (platform) {
+            "zhs" -> {
+                File(stateDir, "cookies.json").delete()
+            }
+            "chaoxing" -> {
+                File(stateDir, "chaoxing_cookies.txt").delete()
+                File(stateDir, "qrcode_cx.png").delete()
+            }
+            "icve" -> {
+                File(stateDir, "session.json").delete()
+                File(stateDir, "mooc_token.json").delete()
+                clearIcveAuthTokens(slug)
+            }
+        }
+        accountBackends.remove(slug)
+        loginFlags = loginFlags - slug
+        refreshGeneration.incrementAndGet()
+        refreshProfiles()
+        refreshLogin()
+        showToast("已清除 $platform 登录态")
+        log("ok", "已清除档案 $slug 的 $platform 登录态")
+    }
+
+    /** 只把 config.ini [auth] 段内的 token/sso_token 置空，不动其他段（尤其 [question_bank]）。 */
+    private fun clearIcveAuthTokens(slug: String) {
+        try {
+            val path = File(rootDir(), "profiles${File.separator}$slug${File.separator}config.ini").toPath()
+            if (!File(path.toString()).exists()) return
+            val cfg = com.coursehub.backend.core.Config(path)
+            cfg.set("auth", "token", "")
+            cfg.set("auth", "sso_token", "")
+        } catch (e: Exception) {
+            log("err", "清除 config.ini [auth] token 失败：${e.message}")
+        }
+    }
+
     /** 验证所有档案的三平台登录态，结果主线程回调。 */
     fun verifyAllAccounts(onResult: (List<Map<String,String>>) -> Unit) {
         scope.launch(Dispatchers.IO) {

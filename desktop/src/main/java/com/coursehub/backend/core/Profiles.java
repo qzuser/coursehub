@@ -139,10 +139,24 @@ public final class Profiles {
         boolean zhs = Files.exists(st.resolve("cookies.json"));
         boolean icve = Files.exists(st.resolve("session.json")) || Files.exists(st.resolve("mooc_token.json"));
         if (!icve) {
+            // 只认 config.ini 的 [auth] 段里的 token/sso_token，且值必须非空
+            // （旧正则 \s* 跨行 + 匹配任意 token=，会把 [question_bank] 的空 token 误判为已登录）
             Path cfg = current().dir().resolve("config.ini");
             if (Files.exists(cfg)) {
-                String txt = read(cfg);
-                icve = txt.matches("(?s).*(?m)^\\s*(token|sso_token)\\s*=\\s*\\S+.*");
+                boolean inAuth = false;
+                for (String line : read(cfg).split("\\R")) {
+                    String t = line.trim();
+                    if (t.startsWith("[") && t.endsWith("]")) {
+                        inAuth = t.equalsIgnoreCase("[auth]");
+                        continue;
+                    }
+                    if (!inAuth) continue;
+                    int eq = t.indexOf('=');
+                    if (eq <= 0) continue;
+                    String key = t.substring(0, eq).trim().toLowerCase();
+                    String val = t.substring(eq + 1).trim();
+                    if ((key.equals("token") || key.equals("sso_token")) && !val.isEmpty()) { icve = true; break; }
+                }
             }
         }
         boolean cx = Files.exists(st.resolve("chaoxing_cookies.txt"));

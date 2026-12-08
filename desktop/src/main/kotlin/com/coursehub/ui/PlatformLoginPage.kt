@@ -94,6 +94,7 @@ internal fun PlatformLoginPage(state: AppState) {
         state.profiles.forEach { (slug, name) ->
             val flags = state.loginFlags[slug]
             ProfileLoginCard(
+                state = state,
                 slug = slug,
                 name = name,
                 isCurrent = slug == state.currentProfile,
@@ -137,6 +138,7 @@ internal fun PlatformLoginPage(state: AppState) {
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun ProfileLoginCard(
+    state: AppState,
     slug: String,
     name: String,
     isCurrent: Boolean,
@@ -155,7 +157,12 @@ internal fun ProfileLoginCard(
             loggedIn = loginZhS,
             loginAction = {
                 if (isCurrent) {
-                    if (loginZhS) StatusPill("已登录", T.c("success"))
+                    if (loginZhS) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusPill("已登录", T.c("success"))
+                            AppButton("清除", { state.clearLogin(slug, "zhs") }, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
+                        }
+                    }
                     else AppButton("登录", onQrLogin, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
                 } else {
                     Text("切换后查看", style = SaltTheme.textStyles.sub, color = T.c("subText"))
@@ -170,7 +177,12 @@ internal fun ProfileLoginCard(
             loggedIn = loginIcve,
             loginAction = {
                 if (isCurrent) {
-                    if (loginIcve) StatusPill("已登录", T.c("success"))
+                    if (loginIcve) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusPill("已登录", T.c("success"))
+                            AppButton("清除", { state.clearLogin(slug, "icve") }, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
+                        }
+                    }
                     else AppButton("导入 token", onIcveLogin, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
                 } else {
                     Text("切换后查看", style = SaltTheme.textStyles.sub, color = T.c("subText"))
@@ -185,7 +197,12 @@ internal fun ProfileLoginCard(
             loggedIn = loginCx,
             loginAction = {
                 if (isCurrent) {
-                    if (loginCx) StatusPill("已登录", T.c("success"))
+                    if (loginCx) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusPill("已登录", T.c("success"))
+                            AppButton("清除", { state.clearLogin(slug, "chaoxing") }, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
+                        }
+                    }
                     else AppButton("登录", onCxLogin, appearance = com.moriafly.salt.ui.ButtonAppearance.Subtle)
                 } else {
                     Text("切换后查看", style = SaltTheme.textStyles.sub, color = T.c("subText"))

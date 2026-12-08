@@ -46,6 +46,15 @@ public final class Json {
         return v.isEmpty() ? def : v;
     }
 
+    /** 宽松布尔判定：boolean / "true" / "1" / 1。 */
+    public static boolean jbool(Object v) {
+        if (v == null) return false;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() == 1;
+        String s = String.valueOf(v);
+        return s.equalsIgnoreCase("true") || s.equals("1");
+    }
+
     public static int num(Map<String, Object> o, String key, int def) {
         try { return (int) Double.parseDouble(str(o.get(key))); }
         catch (Exception e) { return def; }
