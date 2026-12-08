@@ -152,9 +152,15 @@ public final class CxLogin {
                 Map<String, Object> root = Json.obj(Json.parse(r.body()));
                 Map<String, Object> d = Json.obj(root.get("data"));
                 if (Boolean.TRUE.equals(d.get("status"))) {
+                    // 扫码确认后主动访问 i.chaoxing.com，让服务端在业务域种全 vc3/uf 等鉴权 cookie
+                    try {
+                        String redirect = str(d.get("url"));
+                        if (!redirect.isEmpty()) http.get(redirect);
+                        http.get("https://i.chaoxing.com/");
+                    } catch (Exception ignored) {}
                     saveCookies(s.slug, http);
+                    backend.log("ok", "学习通扫码登录成功：" + s.slug + " cookie=" + http.cookies().size());
                     s.state = "success"; s.message = "登录成功";
-                    backend.log("ok", "学习通扫码登录成功：" + s.slug);
                     return;
                 }
                 int type = Json.num(d, "type", 0);

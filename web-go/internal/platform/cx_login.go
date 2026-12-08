@@ -289,6 +289,11 @@ func runCXQR(s *CxQRSession) {
 		}
 		d := core.JObj(core.JObj(core.Parse(r.Body))["data"])
 		if core.JBool(d["status"]) {
+			// 扫码确认后主动访问业务域，让服务端种全 vc3/uf 等鉴权 cookie
+			if redirect := core.JStr(d, "url"); redirect != "" {
+				_, _ = h.Get(redirect, nil)
+			}
+			_, _ = h.Get("https://i.chaoxing.com/", nil)
 			if err := saveCookiesToStateDir(stateDir, h); err != nil {
 				s.set("failed", "cookie 保存失败："+err.Error(), "")
 				return
