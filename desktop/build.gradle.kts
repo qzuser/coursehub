@@ -1,4 +1,4 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+﻿import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     kotlin("jvm") version "2.4.20"
@@ -67,10 +67,10 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
-            packageName = "閸掔柉顕虫稉顓熺亼"
+            packageName = "刷课中枢"
             packageVersion = "0.12.0"
             description = "Run CourseHub desktop app"
-            vendor = "閸掔柉顕虫稉顓熺亼"
+            vendor = "刷课中枢"
             modules("java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.httpserver")
             windows {
                 iconFile.set(project.file("app.ico"))
@@ -82,5 +82,6 @@ compose.desktop {
         }
     }
 }
+
 
 

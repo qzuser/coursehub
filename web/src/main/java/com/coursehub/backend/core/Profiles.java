@@ -123,17 +123,19 @@ public final class Profiles {
     /** 三平台登录态（读文件判断，与 Python has_login 一致）。 */
     public LoginStatus loginStatus() throws IOException {
         Path st = current().dir().resolve("state");
-        boolean zhs = Files.exists(st.resolve("cookies.json"));
-        boolean icve = Files.exists(st.resolve("session.json")) || Files.exists(st.resolve("mooc_token.json"));
-        if (!icve) {
-            Path cfg = current().dir().resolve("config.ini");
-            if (Files.exists(cfg)) {
-                String txt = read(cfg);
-                icve = txt.matches("(?s).*(?m)^\\s*(token|sso_token)\\s*=\\s*\\S+.*");
-            }
-        }
-        boolean cx = Files.exists(st.resolve("chaoxing_cookies.txt"));
+        boolean zhs = Files.exists(st.resolve("cookies.json")) && fileNonEmpty(st.resolve("cookies.json"));
+        // 智慧职教只认真实凭据文件；config.ini 里的 token 常为空占位，不能算登录。
+        boolean icve = fileNonEmpty(st.resolve("session.json")) || fileNonEmpty(st.resolve("mooc_token.json"));
+        boolean cx = fileNonEmpty(st.resolve("chaoxing_cookies.txt"));
         return new LoginStatus(zhs, icve, cx);
+    }
+
+    /** 文件存在且内容非空才算有效登录态。 */
+    private static boolean fileNonEmpty(Path p) {
+        try {
+            if (!Files.isRegularFile(p) || Files.size(p) == 0) return false;
+            return !Files.readString(p, StandardCharsets.UTF_8).trim().isEmpty();
+        } catch (Exception e) { return false; }
     }
 
     private static String safeSlug(String name) {

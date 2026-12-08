@@ -312,9 +312,12 @@ class AppState {
                 onState(st, msg)
                 if (st == "success") {
                     log("ok", "扫码登录成功：$sessionId")
-                    loginFlags = loginFlags - sessions_slug_of(sessionId)
+                    val slug = sessions_slug_of(sessionId)
+                    loginFlags = loginFlags - slug
                     refreshGeneration.incrementAndGet()
-                    // 刷新由 UI 的成功回调统一触发，避免多处并发 refresh 互相覆盖。
+                    // 登录成功立即重读该档案登录态并回写缓存，避免 UI 仍显示未登录
+                    if (slug.isNotBlank()) refreshLoginFor(slug)
+                    refreshProfiles()
                 }
             }
         }
@@ -337,7 +340,8 @@ class AppState {
                     accountBackends.remove(slug)
                     loginFlags = loginFlags - slug
                     refreshGeneration.incrementAndGet()
-                    // 刷新由 UI 成功回调统一触发
+                    refreshLoginFor(slug)   // 立即重读登录态，避免 UI 仍显示未登录
+                    refreshProfiles()
                 }
             }
         }

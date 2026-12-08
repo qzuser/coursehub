@@ -201,9 +201,19 @@ public final class WebServer {
                 String plat = q.getOrDefault("platform", "all");
                 boolean deep = "1".equals(q.get("deep"));
                 String acc = q.get("account");
+                boolean useCache = "1".equals(q.get("cached"));
                 Backend b = backendFor(acc);
                 List<String> plats = plat.equals("all") ? List.of("zhs", "icve", "chaoxing") : List.of(plat);
                 List<Map<String, Object>> out = new ArrayList<>();
+                Path cache = courseCachePath(acc);
+                if (useCache) {
+                    // 只读服务端缓存，秒回；筛选交给前端实时完成，不改动缓存文件。
+                    for (Object o : readCourseCache(cache)) {
+                        Map<String, Object> m = Json.obj(o);
+                        if (plat.equals("all") || plat.equals(Json.str(m, "platform"))) out.add(m);
+                    }
+                    yield Json.map("platform", plat, "count", out.size(), "courses", out, "cached", true);
+                }
                 for (String p : plats) {
                     try {
                         for (CourseRow r : b.courses(p, deep)) {
@@ -217,7 +227,9 @@ public final class WebServer {
                         }
                     } catch (Exception e) { addLog("warn", p + " 课程读取失败：" + e.getMessage()); }
                 }
-                yield Json.map("platform", plat, "count", out.size(), "courses", out);
+                // 扫描结果落服务端缓存（含章节进度），下次刷新直接读，不再重新扫描。
+                writeCourseCache(cache, out);
+                yield Json.map("platform", plat, "count", out.size(), "courses", out, "cached", false);
             }
             case "/api/homework" -> {
                 String plat = q.getOrDefault("platform", "all"), acc = q.get("account");
@@ -239,8 +251,19 @@ public final class WebServer {
             }
             case "/api/accounts" -> Json.map("items", accounts.list());
             case "/api/accounts/verify" -> {
-                try { yield Json.map("items", backend.verifyAllAccounts()); }
-                catch (Exception e) { yield Json.map("items", List.of(), "error", e.getMessage()); }
+                try {
+                    List<Map<String, Object>> items = backend.verifyAllAccounts();
+                    // 按账号过滤：点某个档案的「刷新」只更新该档案，不把其他账号状态一起覆盖。
+                    String acc = q.get("account");
+                    if (acc != null && !acc.isEmpty()) {
+                        List<Map<String, Object>> filtered = new ArrayList<>();
+                        for (Map<String, Object> it : items) {
+                            if (acc.equals(Json.str(it, "slug"))) filtered.add(it);
+                        }
+                        items = filtered;
+                    }
+                    yield Json.map("items", items);
+                } catch (Exception e) { yield Json.map("items", List.of(), "error", e.getMessage()); }
             }
             case "/api/tasks" -> Json.map("items", queue.list(q.get("status")), "stats", queue.stats(), "concurrency", queue.concurrency());
             case "/api/tasks/get" -> objOr404(queue.get(q.get("id")));
@@ -252,6 +275,11 @@ public final class WebServer {
                 Object s = plat.equals("chaoxing") ? cxLogin.poll(q.get("id")) : qrLogin.poll(q.get("id"));
                 if (s == null) yield Json.map("error", "not found");
                 yield s instanceof QrLogin.Session qs ? qs.toMap() : ((CxLogin.Session)s).toMap();
+            }
+            case "/api/login/nickname" -> {
+                String slug = q.getOrDefault("slug", "default");
+                String nick = cxLogin.loadNickname(slug);
+                yield Json.map("ok", true, "slug", slug, "nickname", nick);
             }
             case "/api/qrlogin/poll" -> {
                 var s = qrLogin.poll(q.get("id"));
@@ -305,6 +333,31 @@ public final class WebServer {
                 task -> { try { executeAction(action, data, task); }
                           catch (Exception e) { throw new RuntimeException(e); } });
         return Json.map("task_id", t.id, "ok", true);
+    }
+
+    /** 课程缓存路径：profiles/<slug>/state/courses_cache.json。 */
+    private Path courseCachePath(String slug) {
+        String s = slug;
+        if (s == null || s.isBlank()) {
+            try { s = backend.profiles().currentSlug(); } catch (Exception e) { s = "default"; }
+        }
+        Path dir = safeStateDir(s);
+        return dir == null ? null : dir.resolve("courses_cache.json");
+    }
+
+    private List<Object> readCourseCache(Path p) {
+        if (p == null || !Files.exists(p)) return List.of();
+        try {
+            return new ArrayList<>(Json.arr(Json.parse(Files.readString(p, StandardCharsets.UTF_8))));
+        } catch (Exception e) { return List.of(); }
+    }
+
+    private void writeCourseCache(Path p, List<Map<String, Object>> rows) {
+        if (p == null) return;
+        try {
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, Json.stringify(rows), StandardCharsets.UTF_8);
+        } catch (Exception e) { addLog("warn", "课程缓存写入失败：" + e.getMessage()); }
     }
 
     /** 校验来自请求的 slug，解析出档案 state 目录；非法/越界时返回 null。 */

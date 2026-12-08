@@ -1,4 +1,4 @@
-﻿/* CourseHub Web SPA — 零依赖原生 JS */
+/* CourseHub Web SPA — 零依赖原生 JS */
 const API = '';
 let current = 'dashboard';
 let selectedAccount = localStorage.getItem('ch-account')||'';
@@ -97,6 +97,12 @@ async function pageDashboard(){
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
 let PLAT_STATUS=[];  // 验证结果缓存
+let CX_NICKNAMES={}; // slug -> 学习通账号昵称
+async function loadNicknames(){
+  for(const a of ACCOUNTS){
+    try{ const d=await api('/api/login/nickname?slug='+encodeURIComponent(a.slug)); CX_NICKNAMES[a.slug]=d.nickname||''; }catch(e){}
+  }
+}
 async function pagePlatforms(){
   if(!document.getElementById('loginModal')){
     const d=document.createElement('div'); d.id='loginModal';
@@ -112,18 +118,43 @@ async function pagePlatforms(){
     <div class="desc" style="margin-top:6px">每个账号独立保存三个平台的登录态。卡片显示状态，点平台「登录」进行扫码或导入。</div></div>
     <div id="platCards" class="grid g2"></div>`;
   await loadAccounts();
+  await loadNicknames();
   renderPlatCards();
 }
+const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
+// 统一判定：verify 接口给 VALID/EXPIRED/NONE/ERROR 字符串；accounts 只给 bool（文件存在）。
+// 关键是白名单判定——不能让 "NONE"（真值）或 true 混成一个空 class 的黑色徽标。
+function normState(v){
+  if(v==='VALID'||v==='EXPIRED'||v==='NONE'||v==='ERROR') return v;
+  if(v===true||v===1||v==='1'||v==='true') return 'FILE';
+  return 'NONE';
+}
+function stateBadge(v, verified){
+  const st=normState(v);
+  if(verified){
+    if(st==='VALID') return '<span class="tag ok">有效</span>';
+    if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
+    if(st==='ERROR') return '<span class="tag err">错误</span>';
+    return '<span class="tag warn">未登录</span>'; // NONE / FILE / 未知：探测确认无有效登录，仍保持黄色提醒
+  }
+  if(st==='FILE') return '<span class="tag ok">已登录</span>';
+  if(st==='EXPIRED'||st==='ERROR') return '<span class="tag err">已失效</span>';
+  return '<span class="tag warn">未登录</span>';
+}
 async function renderPlatCards(){
-  // 若无验证缓存，先用 /api/accounts 的 bool 状态
-  let statusMap={};
+  // 有验证缓存时按 slug 逐账号取三态；没验证过的账号回退到 /api/accounts 的文件态。
+  const statusMap={};
   if(PLAT_STATUS.length) for(const r of PLAT_STATUS) statusMap[r.slug]=r;
   const cards=ACCOUNTS.map(a=>{
-    const st=statusMap[a.slug]||{};
-    const badge=(v,valid)=>`<span class="tag ${valid?(v==='VALID'?'ok':v==='EXPIRED'?'err':''):(v?'ok':'warn')}">${valid?STATE_LABEL[v]||v:(v?'已登录':'未登录')}</span>`;
-    const row=(key,n)=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-      <span>${n}</span><div class="row" style="gap:8px">${badge(st[key],!!st[key])}
+    const st=statusMap[a.slug];
+    const verified=!!st;
+    const source=verified?st:a;
+    const row=(key,n)=>{
+      const nick=(key==='chaoxing' && CX_NICKNAMES[a.slug])?` <span class="small muted">(${esc(CX_NICKNAMES[a.slug])})</span>`:'';
+      return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+      <span>${n}${nick}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
       <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
+    };
     return `<div class="card"><div class="row spread">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
         <span class="small muted"> ${esc(a.slug)}</span></div>
@@ -136,16 +167,13 @@ async function renderPlatCards(){
   }).join('');
   $('platCards').innerHTML=cards||'<div class="card"><div class="empty">暂无账号，请先到「管理账号」新建</div></div>';
 }
-const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
 function refreshAccount(slug){
-  // 刷新该账号三平台状态（触发一次该档案的登录态探测）
-  api('/api/accounts').then(()=>{
-    // 简单做法：切到该账号跑一次 verifyOne 逻辑——用 verify API 拿全部再过滤
-    api('/api/accounts/verify').then(d=>{
-      PLAT_STATUS=d.items||[];
-      renderPlatCards();
-      toast('已刷新 '+slug+' 的状态');
-    });
+  // 只探测该账号：后端按 account 过滤，避免把其他账号缓存一并覆盖。
+  api('/api/accounts/verify?account='+encodeURIComponent(slug)).then(d=>{
+    const items=d.items||[];
+    PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(items);
+    loadAccounts().then(renderPlatCards);
+    toast('已刷新 '+slug+' 的状态');
   });
 }
 async function switchAccount(slug){
@@ -170,6 +198,7 @@ async function verifyAllAccounts(){
   const d=await api('/api/accounts/verify');
   PLAT_STATUS=d.items||[];
   if(btn){btn.disabled=false;btn.textContent='验证所有账号状态';}
+  await loadAccounts();
   if(current==='platforms') renderPlatCards();
   toast('验证完成');
 }
@@ -207,14 +236,14 @@ async function startQr(plat){
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
     $('lmMsg').textContent=st.message||st.state;
     if(st.qr && !$('lmQr').src) $('lmQr').src='data:image/png;base64,'+st.qr;
-    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refresh();},800); }
+    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'+(st.nickname?'：'+st.nickname:'')); PLAT_STATUS=[]; loadNicknames(); setTimeout(()=>{closeLogin();refresh();},800); }
     else if(st.state==='failed'||st.state==='expired'){ clearInterval(window._qrTimer); toast(st.message); }
   },1200);
 }
 function startCxQr(){ startQr('chaoxing'); }
 async function doCxPwd(){
   const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
-  toast(d.message||''); if(d.ok){ closeLogin(); refresh(); }
+  toast(d.message||''); if(d.ok){ if(d.nickname) toast('登录成功：'+d.nickname); loadNicknames(); closeLogin(); refresh(); }
 }
 async function doIcveToken(){
   const d=await post('/api/login/icve/token',{slug:window._loginSlug,token:$('icveTok').value});
@@ -231,50 +260,65 @@ function renderCourseBody(){
   if(!acc){ $('cBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找课程</div></div>'; return; }
   const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','1'), undone=getFilter('cUndone','0');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
-    <select id="cPlat"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
-    <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''}> 含章节进度</label>
-    <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="renderCoursesLocal()"> 只看未完成</label>
-    <button class="btn primary" id="cLoadBtn" onclick="loadCourses()">加载课程</button>
+    <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
+    <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''} onchange="saveFilter('cDeep',this.checked?'1':'0')"> 含章节进度</label>
+    <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
+    <button class="btn sm" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
+    <button class="btn primary" id="cLoadBtn" onclick="loadCourses(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="cCount"></span>
-  </div><div id="cList"><div class="empty">选择平台后点「加载课程」</div></div></div>`;
-  // 筛选值变更时持久化
-  $('cPlat').onchange=e=>saveFilter('cPlat',e.target.value);
-  $('cDeep').onchange=e=>saveFilter('cDeep',e.target.checked?'1':'0');
-  $('cUndone').onchange=e=>saveFilter('cUndone',e.target.checked?'1':'0');
-  // 有缓存先显示，再静默刷新（不闪不清空）
-  if(COURSE_ROWS.length){ renderCoursesLocal(); loadCourses(true); }
-  else loadCourses();
+  </div><div class="desc small muted" style="margin-bottom:8px">扫描结果保存在服务端，刷新不丢；筛选仅在本地进行，不改动缓存。</div>
+  <div id="cList"><div class="empty">正在读取已保存的课程…</div></div>
+  <div class="row" style="margin-top:10px"><button class="btn primary" onclick="queueBrushSelected()">刷课选中项</button><span class="small muted" id="cSelCount"></span></div></div>`;
+  // 进入页面先读服务端缓存（秒回），不触发重新扫描
+  loadCourses(true);
 }
 let COURSE_ROWS=[];
-async function loadCourses(silent){
-  const btn=$('cLoadBtn'); if(!silent && btn){btn.disabled=true;btn.textContent='加载中…';}
-  const plat=$('cPlat').value, deep=$('cDeep').checked?1:0;
-  if(!silent) $('cList').innerHTML='<div class="empty">加载中…</div>';
+async function loadCourses(cached){
+  const btn=cached?$('cLoadBtn'):$('cRescanBtn');
+  if(btn){btn.disabled=true;}
+  if(!cached) $('cList').innerHTML='<div class="empty">扫描中…（可能较慢，结果将保存到服务端）</div>';
+  const plat=$('cPlat')?$('cPlat').value:getFilter('cPlat','all');
+  const deep=$('cDeep')?$('cDeep').checked?1:0:(getFilter('cDeep','1')==='1'?1:0);
   const acc=pageAcc('courses');
-  // 一次拉全部（不带 only_undone），过滤交给前端，避免闪烁
-  let url=`/api/courses?platform=${plat}&deep=${deep}`;
+  let url=`/api/courses?platform=${plat}&deep=${deep}`+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   const d=await api(url);
-  if(btn){btn.disabled=false;btn.textContent='加载课程';}
-  if(d.error){ $('cList').innerHTML=`<div class="empty">加载失败：${esc(d.message)}</div>`; return; }
+  if(btn){btn.disabled=false;}
+  if(d.error){ $('cList').innerHTML=`<div class="empty">加载失败：${esc(d.message||d.error)}</div>`; return; }
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
-  const rows=undone ? COURSE_ROWS.filter(r=>!(r.total>0 && r.done>=r.total)) : COURSE_ROWS;
+  const plat=$('cPlat').value;
+  let rows=COURSE_ROWS.filter(r=>plat==='all'||r.platform===plat);
+  if(undone) rows=rows.filter(r=>!(r.total>0 && r.done>=r.total));
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
-  if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程</div>'; return; }
-  $('cList').innerHTML=`<table><thead><tr><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th><th></th></tr></thead><tbody>
-    ${rows.map(r=>`<tr><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
+  if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程（可点「重新扫描」）</div>'; $('cSelCount').textContent=''; return; }
+  $('cList').innerHTML=`<table><thead><tr><th style="width:32px"><input type="checkbox" onchange="document.querySelectorAll('.cchk').forEach(c=>c.checked=this.checked);updateSelCount()"></th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td><input type="checkbox" class="cchk" value="${esc(r.platform+'|'+r.key)}" data-name="${esc(r.name)}" onchange="updateSelCount()"></td>
+    <td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
     <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
-    <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td>
-    <td><button class="btn sm" onclick="queueBrush(${js(r.platform)},${js(r.key)},${js(r.name)})">刷课</button></td></tr>`).join('')}
+    <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td></tr>`).join('')}
   </tbody></table>`;
+  updateSelCount();
 }
-async function queueBrush(plat,key,name){
-  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],account:pageAcc('courses')});
-  toast(d.task_id?'已加入队列：'+d.task_id:'提交失败'); go('tasks');
+function updateSelCount(){
+  const n=document.querySelectorAll('.cchk:checked').length;
+  const el=$('cSelCount'); if(el) el.textContent=n?`已选 ${n} 门`:'';
+}
+async function queueBrushSelected(){
+  const picked=[...document.querySelectorAll('.cchk:checked')];
+  if(!picked.length){ toast('请先勾选课程'); return; }
+  // 按平台分组提交，每组一个任务
+  const groups={};
+  picked.forEach(c=>{ const [plat,key]=c.value.split('|'); (groups[plat]=groups[plat]||[]).push({key,name:c.dataset.name}); });
+  let taskId='';
+  for(const [plat,items] of Object.entries(groups)){
+    const d=await post('/api/tasks/submit',{action:'brush',name:`刷课 ${plat} ${items.length} 门`,platform:plat,keys:items.map(i=>i.key),account:pageAcc('courses')});
+    if(d.task_id) taskId=d.task_id;
+  }
+  toast(taskId?'已加入队列：'+taskId:'提交失败'); go('tasks');
 }
 
 /* ---------- 作业 ---------- */
