@@ -909,6 +909,10 @@ public final class ZhsService implements PlatformService, HomeworkScanner, Homew
     @Override
     public void brush(List<CourseRow> rows, ProgressFn cb) throws Exception {
         reloadCookies();
+        BrushProfile prof = BrushProfile.of("zhs");
+        int jobs = prof.jobs(backend.configSafe());
+        double speed = prof.speed(backend.configSafe());
+        backend.log("info", "智慧树刷课：并发 " + jobs + "，倍速 " + speed);
         String uuid = parseUuid();
         if (rows.isEmpty()) { cb.accept("无课程", 100, "没有选中课程"); return; }
         int ci = 0;

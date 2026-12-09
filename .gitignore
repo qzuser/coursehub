@@ -50,3 +50,12 @@ hs_err_pid*.log
 
 # Web 端题库缓存/共享缓存
 shared/
+
+# Web 运行日志/临时备份（脱敏：可能含账号/请求细节）
+*.log
+.backup-before-*/
+web/web-service.log
+
+# 题库 token / 凭据绝不进仓库（运行时写入 profiles/ 与 web-data/，均已忽略）
+**/profiles/**/config.ini
+**/web-data/config.ini

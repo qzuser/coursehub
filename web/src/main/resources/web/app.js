@@ -17,6 +17,7 @@ const PAGES = [
   ['tasks','队列池','⇄','任务队列与并发控制'],
   ['proxies','代理池','⇢','代理节点与健康检查'],
   ['schedules','计划任务','◷','定时与周期任务'],
+  ['settings','设置','⚙','刷课参数与平台配置'],
   ['logs','日志','≡','运行记录'],
 ];
 
@@ -67,7 +68,7 @@ function renderNav(){
 }
 function go(k){ current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,settings:pageSettings,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -79,8 +80,46 @@ function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar)
 
 /* ---------- 总览 ---------- */
 let DASH_LI={};
+/** 进度总览卡片：对齐桌面版 TaskProgressCard，展示任务/课程/视频进度。 */
+let PROG_TIMER=null;
+async function renderProgressCard(){
+  const el=$('progCard'); if(!el) return;
+  const d=await api('/api/tasks'); const items=d.items||[];
+  const running=items.find(t=>t.running)||items.find(t=>t.status==='running')||items[0];
+  if(!running){ el.innerHTML='<div class="card"><h3>进度总览</h3><div class="empty">开始刷课或做作业后，这里会实时显示当前视频、课程与任务进度。</div></div>'; return; }
+  const kind=running.kind||running.type||'';
+  const kindName=kind==='brush'?'刷课':kind==='homework'?'做作业':'任务';
+  const bar=(label,pct,tone)=>`<div style="margin:8px 0"><div class="small muted">${esc(label)} ${Math.round(pct||0)}%</div><div class="bar" style="height:8px"><i style="width:${Math.max(0,Math.min(100,pct||0))}%;${tone?('background:'+tone):''}"></i></div></div>`;
+  const videos=(running.totalCount>0)?`<div class="small muted">章节进度：${running.doneCount||0}/${running.totalCount||0}</div>`:'';
+  // 同时显示所有活跃线程的视频进度：过滤已完成(pct>=100)与停滞(15s无更新)的
+  const now=Date.now();
+  const activeVideos=(running.videos||[]).filter(v=>(v.pct||0)<100 && (now-(v.ts||0))<20000);
+  const vlist=activeVideos.length?
+    `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--stroke)">
+      <div class="small muted" style="margin-bottom:6px">并发视频进度（${activeVideos.length} 路进行中）</div>
+      ${activeVideos.slice().sort((a,b)=>b.pct-a.pct).map(v=>`
+        <div style="margin:8px 0">
+          <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(v.name)}　${Math.round(v.pct||0)}% · ${v.played||0}s/${v.duration||0}s</div>
+          <div class="bar" style="height:7px"><i style="width:${Math.max(0,Math.min(100,v.pct||0))}%"></i></div>
+        </div>`).join('')}</div>`:
+    ((running.status==='running'&&running.videoDuration>0)?`<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--stroke)">
+      <div class="small muted">当前视频：${esc(running.videoName||'')}</div>
+      ${bar('视频进度', running.videoPct, 'var(--hi)')}
+      <div class="small muted">已刷 ${running.videoPlayed||0}s / 总时长 ${running.videoDuration||0}s</div></div>`:'');
+  el.innerHTML=`<div class="card"><div class="row spread"><h3 style="margin:0">进度总览</h3>
+    <span class="tag ${running.status==='running'?'hi':running.status==='done'?'ok':running.status==='failed'?'err':''}">${esc(kindName)} · ${esc(running.status)}</span></div>
+    <div class="small muted" style="margin-top:6px">${esc(running.taskName||running.name||'')}　${esc(running.detail||'')}</div>
+    ${bar('总进度', running.overallPct!=null?running.overallPct:running.progress)}
+    ${bar('当前课程', running.coursePct, 'var(--ok)')}
+    <div class="small muted">第 ${running.courseIndex||0}/${running.courseTotal||0} 门课</div>
+    ${videos}${vlist}
+    <div class="small muted" style="margin-top:6px">${esc(running.message||'')}</div></div>`;
+}
 async function pageDashboard(){
-  $('content').innerHTML=`<div class="grid g4" id="metrics"></div><div class="section" id="dash2"></div>`;
+  $('content').innerHTML=`<div class="grid g4" id="metrics"></div><div id="progCard" style="margin:16px 0"></div><div class="section" id="dash2"></div>`;
+  renderProgressCard();
+  if(PROG_TIMER) clearInterval(PROG_TIMER);
+  PROG_TIMER=setInterval(()=>{ if(current==='dashboard') renderProgressCard(); },2000);
   const [tq,px,ac,sc]=await Promise.all([api('/api/tasks'),api('/api/proxies'),api('/api/accounts'),api('/api/schedules')]);
   const accounts=ac.items||[];
   // 已登录账号数：任一平台 VALID 即算
@@ -92,7 +131,7 @@ async function pageDashboard(){
     ['计划任务', sc.items?.length??0, '定时规则'],
   ].map(([l,v,f])=>`<div class="card metric"><div class="label">${l}</div><div class="val">${esc(v)}</div><div class="foot">${esc(f)}</div></div>`).join('');
   $('dash2').innerHTML=`<div class="card"><h3>快速开始</h3><div class="desc">常用操作一步到位</div>
-    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('schedules')">计划任务</button></div></div>`;
+    <div class="row wrap" style="gap:8px"><button class="btn primary" onclick="go('platforms')">平台登录</button><button class="btn" onclick="go('courses')">课程</button><button class="btn" onclick="go('homework')">作业</button><button class="btn" onclick="go('tasks')">队列</button><button class="btn" onclick="go('schedules')">计划任务</button><button class="btn" onclick="go('settings')">设置</button></div></div>`;
 }
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
@@ -263,7 +302,7 @@ function renderCourseBody(){
     <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
     <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''} onchange="saveFilter('cDeep',this.checked?'1':'0')"> 含章节进度</label>
     <label class="small muted"><input type="checkbox" id="cUndone" ${undone==='1'?'checked':''} onchange="saveFilter('cUndone',this.checked?'1':'0');renderCoursesLocal()"> 只看未完成</label>
-    <button class="btn sm" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
+    <button class="btn primary" id="cRescanBtn" onclick="loadCourses(false)" title="重新扫描并保存到服务端">重新扫描</button>
     <button class="btn primary" id="cLoadBtn" onclick="loadCourses(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="cCount"></span>
   </div><div class="desc small muted" style="margin-bottom:8px">扫描结果保存在服务端，刷新不丢；筛选仅在本地进行，不改动缓存。</div>
@@ -324,6 +363,7 @@ async function queueBrushSelected(){
 
 /* ---------- 作业 ---------- */
 let HW_ROWS=[];
+let HW_SELECTED=new Set(); // 选中的作业 key（重绘后仍保留勾选状态）
 async function pageHomework(){
   $('content').innerHTML=accountPicker('homework','renderHomeworkBody')+'<div id="hBody"></div>';
   renderHomeworkBody();
@@ -331,32 +371,30 @@ async function pageHomework(){
 function renderHomeworkBody(){
   const acc=pageAcc('homework');
   if(!acc){ $('hBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找作业</div></div>'; return; }
-  const plat=getFilter('hPlat',''), undone=getFilter('hUndone','1'), course=getFilter('hCourse','');
+  let plat=getFilter('hPlat',''); if(plat==='all') plat='';
+  const undone=getFilter('hUndone','1'), course=getFilter('hCourse','');
   $('hBody').innerHTML=`<div class="card"><div class="toolbar">
-    <select id="hPlat">${platOptions(plat)}</select>
-    <select id="hCourse" onchange="renderHomework()"><option value="">全部课程</option></select>
-    <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="renderHomework()"> 只看未完成</label>
-    <button class="btn primary" id="hScanBtn" onclick="loadHomework()">扫描作业</button>
+    <select id="hPlat" onchange="saveFilter('hPlat',this.value);renderHomework()">${platOptions(plat)}</select>
+    <select id="hCourse" onchange="saveFilter('hCourse',this.value);renderHomework()"><option value="">全部课程</option></select>
+    <label class="small muted"><input type="checkbox" id="hUndone" ${undone==='1'?'checked':''} onchange="saveFilter('hUndone',this.checked?'1':'0');renderHomework()"> 只看未完成</label>
+    <button class="btn primary" id="hScanBtn" onclick="loadHomework(false)" title="重新扫描并保存到服务端">重新扫描</button>
+    <button class="btn primary" id="hCacheBtn" onclick="loadHomework(true)">读缓存</button>
     <span class="spacer"></span><span class="small muted" id="hCount"></span>
-  </div><div id="hList"><div class="empty">点「扫描作业」读取待做作业</div></div></div>`;
-  $('hPlat').onchange=e=>saveFilter('hPlat',e.target.value);
-  $('hUndone').onchange=e=>{saveFilter('hUndone',e.target.checked?'1':'0');renderHomework();};
-  // 有缓存先渲染，再静默扫描
-  if(HW_ROWS.length){ renderHomework(); loadHomework(true); }
-  // 首次进不自动扫
+  </div><div class="desc small muted" style="margin-bottom:8px">扫描结果保存在服务端，刷新不丢；筛选仅在本地进行，不改动缓存。</div>
+  <div id="hList"><div class="empty">正在读取已保存的作业…</div></div>
+  <div class="row" style="margin-top:10px"><button class="btn primary" onclick="doHomework()">做选中的作业</button><span class="small muted" id="hSelCount"></span></div></div>`;
+  loadHomework(true); // 进页面先读缓存，秒回
 }
-async function loadHomework(silent){
-  const btn=$('hScanBtn'); if(!silent && btn){btn.disabled=true;btn.textContent='扫描中…';}
-  if(!silent) $('hList').innerHTML='<div class="empty">扫描中…（可能较慢）</div>';
-  const undone=$('hUndone').checked?1:0, acc=pageAcc('homework');
-  saveFilter('hUndone',undone);
-  saveFilter('hPlat',$('hPlat').value);
-  let url=`/api/homework?platform=${$('hPlat').value}`;
+async function loadHomework(cached){
+  const btn=cached?$('hCacheBtn'):$('hScanBtn');
+  if(btn){btn.disabled=true;}
+  if(!cached) $('hList').innerHTML='<div class="empty">扫描中…（可能较慢，结果将保存到服务端）</div>';
+  const acc=pageAcc('homework');
+  let url='/api/homework?platform=all'+(cached?'&cached=1':'');
   if(acc) url+=`&account=${encodeURIComponent(acc)}`;
   const d=await api(url);
-  if(btn){btn.disabled=false;btn.textContent='扫描作业';}
+  if(btn){btn.disabled=false;}
   HW_ROWS=d.items||[];
-  // 课程下拉
   const courses=[...new Set(HW_ROWS.map(r=>r.course))];
   const hc=$('hCourse'); const prev=hc.value||getFilter('hCourse','');
   hc.innerHTML='<option value="">全部课程</option>'+courses.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
@@ -364,26 +402,37 @@ async function loadHomework(silent){
   renderHomework();
 }
 function renderHomework(){
-  let rows=HW_ROWS.filter(r=>!$('hCourse').value || r.course===$('hCourse').value);
+  const plat=$('hPlat').value, course=$('hCourse').value;
+  let rows=HW_ROWS.filter(r=>(!plat||plat==='all'||r.platform===plat) && (!course || r.course===course));
   if($('hUndone').checked) rows=rows.filter(r=>!(r.state&&(r.state.includes('已完成')||r.state.includes('已提交'))));
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
+  const sel=$('hSelCount'); if(sel){ sel.textContent=HW_SELECTED.size?`已选 ${HW_SELECTED.size} 项`:''; }
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
-  // 按课程分组
   const groups={};
   rows.forEach(r=>{ (groups[r.course]=groups[r.course]||[]).push(r); });
-  $('hList').innerHTML=Object.entries(groups).map(([course,items])=>`
-    <div style="margin-bottom:18px">
+  $('hList').innerHTML=Object.entries(groups).map(([courseName,items])=>{
+    const cls='hck-'+String(courseName).replace(/[^\w]/g,'_');
+    const allChecked=items.length>0 && items.every(r=>HW_SELECTED.has(r.key));
+    return `<div style="margin-bottom:18px">
       <div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)">
-        <b>${esc(course)}</b><span class="small muted">${items.length} 项作业</span></div>
-      <table><thead><tr><th><input type="checkbox" onchange="document.querySelectorAll('.hck-${esc(course).replace(/[^\w]/g,'_')}').forEach(c=>c.checked=this.checked)"></th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-        ${items.map(r=>`<tr><td><input type="checkbox" class="hck hck-${esc(course).replace(/[^\w]/g,'_')}" value="${esc(r.key)}"></td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
+        <b>${esc(courseName)}</b><span class="small muted">${items.length} 项作业</span></div>
+      <table><thead><tr><th style="width:32px"><input type="checkbox" class="grp-${esc(cls)}" ${allChecked?'checked':''} onchange="toggleHwGroup('${esc(cls)}',this.checked)"></th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
+        ${items.map(r=>`<tr class="hw-row" style="cursor:pointer" onclick="toggleHw(this)"><td><input type="checkbox" class="hck ${esc(cls)}" value="${esc(r.key)}" ${HW_SELECTED.has(r.key)?'checked':''} onclick="event.stopPropagation()" onchange="setHw(this.value,this.checked)"></td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
       </tbody></table>
-    </div>`).join('')+'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">做选中的作业</button></div>';
+    </div>`;
+  }).join('');
+}
+function setHw(key, checked){ if(checked) HW_SELECTED.add(key); else HW_SELECTED.delete(key); renderHomework(); }
+function toggleHw(tr){ const c=tr.querySelector('.hck'); if(c) setHw(c.value,!HW_SELECTED.has(c.value)); }
+function toggleHwGroup(cls, checked){
+  document.querySelectorAll('.'+cls+'.hck').forEach(c=>{ if(checked) HW_SELECTED.add(c.value); else HW_SELECTED.delete(c.value); });
+  renderHomework();
 }
 async function doHomework(){
-  const keys=[...document.querySelectorAll('.hck:checked')].map(c=>c.value);
+  const keys=[...HW_SELECTED];
   if(!keys.length){ toast('请先勾选作业'); return; }
   const d=await post('/api/tasks/submit',{action:'doHomework',name:'做作业 '+keys.length+' 项',keys,account:pageAcc('homework')});
+  if(d.task_id) HW_SELECTED.clear();
   toast(d.task_id?'已加入队列':'提交失败'); go('tasks');
 }
 
@@ -463,11 +512,91 @@ async function createSchedule(){ const sel=$('sCourse'), courseKey=sel?.value||'
 async function removeSchedule(id){ await post('/api/schedules/remove',{id}); refresh(); }
 async function toggleSchedule(id,enabled){ await post('/api/schedules/toggle',{id,enabled}); refresh(); }
 
+/* ---------- 设置 ---------- */
+async function pageSettings(){
+  $('content').innerHTML=`<div class="card" style="margin-bottom:16px"><div class="row wrap" style="gap:10px">
+    <h3 style="margin:0">设置（全局）</h3><span class="spacer"></span>
+    <button class="btn primary" onclick="saveConfig()">保存设置</button></div>
+    <div class="desc" style="margin-top:6px">全局配置，对所有账号生效；刷课时自动匹配对应平台的线程数与倍速。🔒 项为平台锁定（防风控），不可修改；⚠ 项不建议修改，改动前会二次确认。</div></div>
+    <div id="cfgBody"><div class="empty">加载配置中…</div></div>`;
+  loadConfig();
+}
+const CFG_PLATFORMS={zhs:'智慧树',icve:'智慧职教',chaoxing:'学习通',global:'通用',homework:'作业',bank:'题库'};
+// 锁定项：倍速由平台策略强制 1.0（防风控），不允许在界面修改
+const CFG_LOCKED={
+  'chaoxing_speed':'学习通倍速已锁定为 1.0（平台策略防风控），不能修改。',
+  'icve_speed':'智慧职教倍速已锁定为 1.0（平台策略防风控），不能修改。'
+};
+// 不建议修改项：改前弹窗确认
+const CFG_RISK={
+  'zhs_jobs':'智慧树不建议修改线程数（易被限流），确定要改吗？'
+};
+function cfgLockedTip(key){ toast(CFG_LOCKED[key]); }
+async function loadConfig(){
+  const d=await api('/api/config');
+  if(d.error){ $('cfgBody').innerHTML='<div class="empty">加载失败：'+esc(d.error)+'</div>'; return; }
+  const items=d.items||[];
+  const groups={};
+  items.forEach(it=>{ (groups[it.platform||it.section]=groups[it.platform||it.section]||[]).push(it); });
+  const order=['zhs','icve','chaoxing','global','homework','bank'];
+  $('cfgBody').innerHTML=order.filter(k=>groups[k]).map(k=>`<div class="card" style="margin-bottom:12px"><h3>${esc(CFG_PLATFORMS[k]||k)}</h3>
+    <div class="grid g2">${groups[k].map(it=>{
+      const id='cfg_'+it.section+'_'+it.key;
+      const locked=!!CFG_LOCKED[it.key];
+      const mark=locked?` <span style="color:var(--err)">🔒已锁定</span>`:(CFG_RISK[it.key]?` <span style="color:var(--warn)">⚠不建议改</span>`:'');
+      const dis=locked?'disabled style="pointer-events:none"':'';
+      let input;
+      if(it.type==='bool') input=`<select id="${id}" data-sec="${esc(it.section)}" data-key="${esc(it.key)}" data-type="bool" ${dis}><option value="true" ${String(it.value).toLowerCase()==='true'?'selected':''}>启用</option><option value="false" ${String(it.value).toLowerCase()!=='true'?'selected':''}>关闭</option></select>`;
+      else if(it.type==='int'||it.type==='double') input=`<input id="${id}" type="number" step="${it.type==='double'?'0.1':'1'}" value="${esc(it.value)}" data-sec="${esc(it.section)}" data-key="${esc(it.key)}" data-type="${it.type}" data-orig="${esc(it.value)}" data-locked="${locked}" ${dis}>`;
+      else input=`<input id="${id}" type="text" value="${esc(it.value)}" data-sec="${esc(it.section)}" data-key="${esc(it.key)}" data-type="str" data-orig="${esc(it.value)}" data-locked="${locked}" ${dis}>`;
+      return `<label class="small" style="display:block;margin:8px 0;${locked?'cursor:not-allowed':''}" onclick="${locked?'cfgLockedTip(\''+it.key+'\')':''}">${esc(it.label)}${mark}<div class="muted" style="font-size:11px">${esc(it.key)}</div>${input}</label>`;
+    }).join('')}</div></div>`).join('');
+}
+async function saveConfig(){
+  const nodes=[...document.querySelectorAll('#cfgBody [data-sec]')].filter(n=>n.dataset.locked!=='true');
+  // 不建议项改动时二次确认
+  for(const n of nodes){
+    const risk=CFG_RISK[n.dataset.key];
+    if(risk && n.value.trim()!==String(n.dataset.orig||'').trim()){
+      if(!confirm(risk+'\n当前：'+(n.dataset.orig||'')+' → 修改为：'+n.value)){ return; }
+    }
+  }
+  const items=nodes.map(n=>({section:n.dataset.sec,key:n.dataset.key,value:n.value.trim()}));
+  const d=await post('/api/config/save',{items});
+  toast(d.ok?('已保存 '+d.count+' 项全局配置'):('失败：'+(d.message||'')));
+  if(d.ok) loadConfig();
+}
+
 /* ---------- 日志 ---------- */
+let LOG_VIEW=getFilter('logView','recent');
 async function pageLogs(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>运行日志</h3><span class="spacer"></span><button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="refresh()">↻</button></div><div class="logbox" id="logBox"></div></div>`;
-  const d=await api('/api/logs'); const rows=d.logs||[];
-  $('logBox').innerHTML=rows.length?rows.map(l=>`<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span><span>${esc(l.message)}</span></div>`).join(''):'<div class="empty">暂无日志</div>';
+  $('content').innerHTML=`<div class="card" style="margin-bottom:12px"><div class="toolbar">
+    <h3 style="margin:0">运行日志</h3><span class="spacer"></span>
+    <select id="logView" onchange="saveFilter('logView',this.value);LOG_VIEW=this.value;pageLogs()">
+      <option value="recent" ${LOG_VIEW==='recent'?'selected':''}>实时日志（最近500）</option>
+      <option value="full" ${LOG_VIEW==='full'?'selected':''}>全量日志（所有账号）</option>
+    </select>
+    <select id="logAcc" onchange="pageLogs()" style="min-width:150px"><option value="">全部账号</option>${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join('')}</select>
+    <button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="pageLogs()">↻</button>
+  </div><div class="desc small muted" style="margin-top:6px">全量日志落盘保留，跨重启不丢，含每个账号的登录/刷课/作业/课程等全部动态。</div></div>
+  <div class="card"><div class="logbox" id="logBox"></div></div>`;
+  // 恢复账号筛选
+  const logAcc=$('logAcc'); const accFilter=getFilter('logAcc',''); if(logAcc) logAcc.value=accFilter;
+  if(logAcc) logAcc.onchange=()=>{ saveFilter('logAcc',logAcc.value); pageLogs(); };
+  if(LOG_VIEW==='full'){
+    const acc=encodeURIComponent(logAcc?logAcc.value:'');
+    const d=await api('/api/logs/full?limit=2000'+(acc?'&account='+acc:''));
+    const rows=(d.items||[]).slice().reverse();
+    $('logBox').innerHTML=rows.length?rows.map(logLineHtml).join(''):'<div class="empty">暂无全量日志</div>';
+  } else {
+    const d=await api('/api/logs'); let rows=d.logs||[];
+    const acc=logAcc?logAcc.value:''; if(acc) rows=rows.filter(l=>l.account===acc);
+    $('logBox').innerHTML=rows.length?rows.map(logLineHtml).join(''):'<div class="empty">暂无日志</div>';
+  }
+}
+function logLineHtml(l){
+  const meta=[l.account?'账号:'+esc(l.account):'',l.platform?'平台:'+esc(l.platform):'',l.tag?'['+esc(l.tag)+']':''].filter(Boolean).join(' ');
+  return `<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span>${meta?`<span class="small muted">${meta}</span>`:''}<span>${esc(l.message)}</span></div>`;
 }
 async function clearLogs(){ await post('/api/logs/clear',{}); refresh(); }
 

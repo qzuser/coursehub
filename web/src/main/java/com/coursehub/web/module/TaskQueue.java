@@ -12,6 +12,19 @@ public final class TaskQueue {
         public volatile int progress = 0;
         public volatile String message = "";
         public final long created = System.currentTimeMillis();
+        // 结构化进度（对齐桌面版 TaskProgress）：任务类型/当前课程/视频与任务进度
+        public volatile String kind = "";           // brush / homework
+        public volatile String taskName = "";       // 当前课程/作业名
+        public volatile String detail = "";         // 当前动作详情
+        public volatile int courseIndex = 0, courseTotal = 0, coursePct = 0;
+        public volatile int doneCount = 0, totalCount = 0, overallPct = 0;
+        public volatile boolean running = false;
+        // 当前视频进度（视频级实时）：名称、百分比、已播秒数、总秒数
+        public volatile String videoName = "";
+        public volatile int videoPct = 0, videoPlayed = 0, videoDuration = 0;
+        // 所有并发视频的进度：videoName -> {name,pct,played,duration}，供 UI 同时显示多路
+        public final java.util.concurrent.ConcurrentHashMap<String, Map<String, Object>> videos =
+                new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.function.Consumer<Task> body;
         final CompletableFuture<Void> future = new CompletableFuture<>();
         Task(String id, String name, String account, java.util.function.Consumer<Task> body) {
@@ -22,6 +35,14 @@ public final class TaskQueue {
             m.put("id", id); m.put("name", name); m.put("account", account);
             m.put("status", status); m.put("progress", progress); m.put("message", message);
             m.put("created", created);
+            m.put("kind", kind); m.put("taskName", taskName); m.put("detail", detail);
+            m.put("courseIndex", courseIndex); m.put("courseTotal", courseTotal);
+            m.put("coursePct", coursePct); m.put("doneCount", doneCount);
+            m.put("totalCount", totalCount); m.put("overallPct", overallPct);
+            m.put("running", running);
+            m.put("videoName", videoName); m.put("videoPct", videoPct);
+            m.put("videoPlayed", videoPlayed); m.put("videoDuration", videoDuration);
+            m.put("videos", new ArrayList<>(videos.values()));
             return m;
         }
     }
@@ -38,19 +59,20 @@ public final class TaskQueue {
         tasks.put(id, t);
         pool.submit(() -> {
             synchronized (t) {
-                if (!t.status.equals("cancelled")) t.status = "running";
+                if (!t.status.equals("cancelled")) { t.status = "running"; t.running = true; }
             }
             try {
                 body.accept(t);
                 // 取消后任务体仍会跑完（不打断刷课协议），但终态不能被覆盖回 done。
                 synchronized (t) {
-                    if (!t.status.equals("cancelled")) { t.status = "done"; t.progress = 100; }
+                    if (!t.status.equals("cancelled")) { t.status = "done"; t.progress = 100; t.running = false; t.overallPct = 100; }
                 }
             }
             catch (Exception e) {
                 synchronized (t) {
                     if (!t.status.equals("cancelled")) {
                         t.status = "failed";
+                        t.running = false;
                         t.message = e.getClass().getSimpleName()+": "+e.getMessage();
                     }
                 }
@@ -66,6 +88,7 @@ public final class TaskQueue {
         synchronized (t) {
             if (!t.status.equals("queued") && !t.status.equals("running")) return false;
             t.status = "cancelled";
+            t.running = false;
             return true;
         }
     }

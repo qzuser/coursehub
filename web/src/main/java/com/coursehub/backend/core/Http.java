@@ -15,7 +15,7 @@ import java.util.Map;
 public final class Http {
     private final HttpClient client;
     private final HttpClient noRedirectClient;
-    private final Map<String, String> cookies = new LinkedHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, String> cookies = new java.util.concurrent.ConcurrentHashMap<>();
     private static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
