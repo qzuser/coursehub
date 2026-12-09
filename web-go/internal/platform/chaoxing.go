@@ -75,6 +75,7 @@ type cxJob struct {
 	FaceEnc   string
 	AttDur    string
 	AttEnc    string
+	RT        string // property.rt，对齐上游 _job['rt']
 }
 
 // CxQRSession 学习通二维码登录会话（避免与智慧树 QRSession 冲突）。
