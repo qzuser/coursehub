@@ -22,10 +22,14 @@ public final class WebServer {
     private final Scheduler scheduler;
     private final QrLogin qrLogin;
     private final CxLogin cxLogin;
-    private final List<Map<String, Object>> logs = Collections.synchronizedList(new ArrayList<>());
-    /** 全量日志：落盘 JSONL，跨重启保留，覆盖所有账号所有动态。 */
-    private final Path fullLogPath;
-    private final Object fullLogLock = new Object();
+    /** 结构化日志存储（内存最近500 + 全量落盘）。 */
+    private final LogStore logStore;
+    /** 服务端缓存（课程/作业扫描结果）。 */
+    private final CacheStore cacheStore;
+    /** 登录态扫描器（定时 + 真实态覆盖）。 */
+    private final LoginStateScanner loginScanner;
+    /** 任务执行器（刷课/作业）。 */
+    private final TaskExecutor taskExecutor;
     /** 当前线程的日志上下文（账号/平台），由任务与 API 入口设置，backend.log 自动继承。 */
     private static final ThreadLocal<String[]> LOG_CTX = ThreadLocal.withInitial(() -> new String[]{"", ""});
     private static void setLogCtx(String account, String platform) { LOG_CTX.set(new String[]{account == null ? "" : account, platform == null ? "" : platform}); }
@@ -38,7 +42,8 @@ public final class WebServer {
     public WebServer(Path root) {
         this.root = root;
         Path data = root.resolve("web-data");
-        this.fullLogPath = data.resolve("full-log.jsonl");
+        this.logStore = new LogStore(data.resolve("full-log.jsonl"));
+        this.cacheStore = new CacheStore(this::safeStateDir);
         try { Files.createDirectories(data); } catch (Exception ignored) {}
         this.backend = new Backend(root, (lvl, msg) -> {
             System.out.printf("[%s] %s%n", lvl.toUpperCase(), msg);
@@ -50,6 +55,9 @@ public final class WebServer {
         this.scheduler = new Scheduler(data.resolve("schedules.json"), queue, this::dispatchSchedule);
         this.qrLogin = new QrLogin(backend);
         this.cxLogin = new CxLogin(backend);
+        this.loginScanner = new LoginStateScanner(backend, accounts, this::addLog);
+        this.taskExecutor = new TaskExecutor(this::backendFor, this::addLog, WebServer::setLogCtx,
+                WebServer::clearLogCtx, WebServer::platName);
     }
 
     private void addLog(String level, String msg) {
@@ -57,189 +65,20 @@ public final class WebServer {
         addLog(level, msg, ctx[0], ctx[1], "");
     }
 
-    /** 结构化日志：level/message/account/platform/tag/time。同时写内存(最近500)与全量日志(落盘)。 */
     private void addLog(String level, String msg, String account, String platform, String tag) {
-        Map<String, Object> e = Json.map("level", level, "message", msg,
-                "account", account == null ? "" : account,
-                "platform", platform == null ? "" : platform,
-                "tag", tag == null ? "" : tag,
-                "time", System.currentTimeMillis());
-        logs.add(e);
-        if (logs.size() > 500) logs.remove(0);
-        // 全量日志落盘（追加一行 JSON），保留所有账号所有动态
-        synchronized (fullLogLock) {
-            try {
-                Files.writeString(fullLogPath, Json.stringify(e) + "\n",
-                        StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
-                        java.nio.file.StandardOpenOption.APPEND);
-            } catch (Exception ignored) {}
-        }
+        logStore.add(level, msg, account, platform, tag);
     }
 
-    /** 读取全量日志（可选按账号过滤），最多返回 limit 条最近的。 */
-    private Object readFullLog(String account, int limit) {
-        List<Object> out = new ArrayList<>();
-        if (!Files.exists(fullLogPath)) return Json.map("ok", true, "items", out);
-        try {
-            List<String> lines = Files.readAllLines(fullLogPath, StandardCharsets.UTF_8);
-            for (int i = lines.size() - 1; i >= 0 && out.size() < limit; i--) {
-                String line = lines.get(i).trim();
-                if (line.isEmpty()) continue;
-                Map<String, Object> e = Json.obj(Json.parse(line));
-                if (account != null && !account.isEmpty() && !account.equals(Json.str(e, "account"))) continue;
-                out.add(e);
-            }
-        } catch (Exception e) { return Json.map("error", "读取全量日志失败：" + e.getMessage()); }
-        return Json.map("ok", true, "items", out);
-    }
+    private Object readFullLog(String account, int limit) { return logStore.full(account, limit); }
 
     private void dispatchSchedule(String action, Map<String, Object> payload) {
         queue.submit(Json.str(payload, "name", "计划任务"), action, Json.str(payload, "account"),
-                task -> { try { executeAction(action, payload, task); }
+                task -> { try { taskExecutor.execute(action, payload, task); }
                           catch (Exception e) { throw new RuntimeException(e); } });
     }
 
     private Backend backendFor(String slug) {
         return (slug == null || slug.isBlank()) ? backend : accounts.backend(slug);
-    }
-
-    private void executeAction(String action, Map<String, Object> p, TaskQueue.Task task) throws Exception {
-        String platform = Json.str(p, "platform", "zhs");
-        String accountRaw = Json.str(p, "account", "default");
-        final String account = accountRaw.isEmpty() ? "default" : accountRaw;
-        String platLabel = platName(platform);
-        setLogCtx(account, platform);
-        try {
-        java.util.regex.Pattern progressRe = java.util.regex.Pattern.compile("(\\d+)\\s*/\\s*(\\d+)");
-        long taskStart = System.currentTimeMillis();
-        switch (action) {
-            case "brush" -> {
-                task.kind = "brush"; task.running = true;
-                addLog("info", "【开始刷课】账号=" + account + " 平台=" + platLabel, account, platform, "task-start");
-                Backend b = backendFor(account);
-                List<CourseRow> rows = b.courses(platform, false);
-                List<CourseRow> picked = filterCourses(rows, p);
-                task.courseTotal = picked.size();
-                task.message = "刷课：" + picked.size() + " 门课";
-                addLog("info", "【课程筛选】账号=" + account + " 共 " + rows.size() + " 门，选中 " + picked.size() + " 门待刷", account, platform, "filter");
-                int failedCourses = 0;
-                int[] idx = {0};
-                for (CourseRow row : picked) {
-                    final CourseRow crow = row;
-                    int ci = ++idx[0];
-                    long courseStart = System.currentTimeMillis();
-                    task.courseIndex = ci;
-                    task.taskName = row.name();
-                    task.coursePct = 0;
-                    task.detail = "准备中…";
-                    addLog("info", "【课程开始 " + ci + "/" + picked.size() + "】" + row.name()
-                            + "（进度 " + row.done() + "/" + row.total() + "）", account, platform, "course-start");
-                    // 视频级实时进度：ChaoxingService 每 2 秒回调一次
-                    com.coursehub.backend.platform.ChaoxingService.setVideoProgressSink((type, json) -> {
-                        Map<String, Object> v = Json.obj(Json.parse(json));
-                        String vname = Json.str(v, "name");
-                        task.videoName = vname;
-                        task.videoPct = Json.num(v, "pct", 0);
-                        task.videoPlayed = Json.num(v, "played", 0);
-                        task.videoDuration = Json.num(v, "duration", 0);
-                        // 聚合所有并发视频（按视频名去重），供 UI 同时显示多路进度
-                        if (!vname.isEmpty()) {
-                            if ("done".equals(type) || (task.videoDuration > 0 && task.videoPlayed >= task.videoDuration)) {
-                                task.videos.remove(vname); // 已完成：立即从并发列表移除
-                            } else {
-                                Map<String, Object> item = new LinkedHashMap<>();
-                                item.put("name", vname);
-                                item.put("pct", task.videoPct);
-                                item.put("played", task.videoPlayed);
-                                item.put("duration", task.videoDuration);
-                                item.put("ts", System.currentTimeMillis()); // 前端据此过滤已完成/停滞的视频
-                                task.videos.put(vname, item);
-                            }
-                        }
-                    });
-                    final String[] lastDetail = new String[]{""};
-                    b.brush(platform, List.of(row), (name, pct, detail) -> {
-                        int cp = (int) Math.max(0, Math.min(100, pct));
-                        task.progress = (int)((ci - 1 + pct/100.0) / Math.max(1, picked.size()) * 100);
-                        task.overallPct = task.progress;
-                        task.coursePct = cp;
-                        task.taskName = (name == null || name.isBlank()) ? task.taskName : name;
-                        task.detail = detail == null ? "" : detail;
-                        task.message = task.taskName + " " + task.detail;
-                        // 章节里程碑日志（detail 变化时记一条，避免刷屏）
-                        if (!task.detail.isEmpty() && !task.detail.equals(lastDetail[0])) {
-                            lastDetail[0] = task.detail;
-                            addLog("info", "【" + crow.name() + "】" + task.detail + "（" + cp + "%）",
-                                    account, platform, "chapter");
-                        }
-                        // 从 detail 解析 done/total（视频/章节进度）
-                        if (detail != null) {
-                            java.util.regex.Matcher m = progressRe.matcher(detail);
-                            if (m.find()) {
-                                try { task.doneCount = Integer.parseInt(m.group(1));
-                                      task.totalCount = Integer.parseInt(m.group(2)); } catch (Exception ignored) {}
-                            }
-                        }
-                    });
-                    long courseSec = (System.currentTimeMillis() - courseStart) / 1000;
-                    boolean courseOk = task.detail != null && !task.detail.contains("失败") && !task.detail.contains("跳过");
-                    if (!courseOk) failedCourses++;
-                    addLog(courseOk ? "ok" : "warn",
-                            "【课程" + (courseOk ? "完成" : "未完全完成") + "】" + row.name()
-                                    + " 用时 " + courseSec + "s，进度 " + task.doneCount + "/" + task.totalCount
-                                    + "，末状态：" + task.detail,
-                            account, platform, courseOk ? "course-done" : "course-incomplete");
-                }
-                com.coursehub.backend.platform.ChaoxingService.setVideoProgressSink(null);
-                long totalSec = (System.currentTimeMillis() - taskStart) / 1000;
-                task.message = "刷课完成 " + picked.size() + " 门（失败 " + failedCourses + "）";
-                addLog(failedCourses == 0 ? "ok" : "warn",
-                        "【刷课结束】账号=" + account + " 平台=" + platLabel + " 共 " + picked.size()
-                                + " 门，完成 " + (picked.size() - failedCourses) + " 门，未完全完成 " + failedCourses
-                                + " 门，总用时 " + totalSec + "s",
-                        account, platform, "task-end");
-            }
-            case "doHomework" -> {
-                task.kind = "homework"; task.running = true;
-                addLog("info", "【开始做作业】账号=" + account + " 平台=" + platLabel, account, platform, "task-start");
-                Backend b = backendFor(account);
-                List<String> keys = new ArrayList<>();
-                for (Object k : Json.arr(p.get("keys"))) keys.add(String.valueOf(k));
-                task.totalCount = keys.size();
-                task.message = "开始做作业 " + keys.size() + " 项";
-                b.doHomework(keys, (name, pct, detail) -> {
-                    task.progress = (int) pct; task.overallPct = (int) pct;
-                    task.coursePct = (int) pct;
-                    task.taskName = name; task.detail = detail == null ? "" : detail;
-                    task.message = name + " " + task.detail;
-                    java.util.regex.Matcher m = progressRe.matcher(task.detail);
-                    if (m.find()) {
-                        try { task.doneCount = Integer.parseInt(m.group(1));
-                              task.totalCount = Integer.parseInt(m.group(2)); } catch (Exception ignored) {}
-                    }
-                    addLog("info", "【作业】" + name + " " + task.detail, account, platform, "homework");
-                });
-                long hwSec = (System.currentTimeMillis() - taskStart) / 1000;
-                addLog("ok", "【作业结束】账号=" + account + " 共 " + keys.size() + " 项，用时 " + hwSec + "s",
-                        account, platform, "task-end");
-            }
-            default -> throw new IllegalArgumentException("未知动作：" + action);
-        }
-        } finally { clearLogCtx(); }
-    }
-
-    private List<CourseRow> filterCourses(List<CourseRow> rows, Map<String, Object> p) {
-        List<String> keys = new ArrayList<>();
-        for (Object k : Json.arr(p.get("keys"))) keys.add(String.valueOf(k));
-        String courseKey = Json.str(p, "courseKey"), courseName = Json.str(p, "courseName");
-        if (keys.isEmpty() && courseKey.isEmpty() && courseName.isEmpty()) return rows;
-        List<CourseRow> out = new ArrayList<>();
-        for (CourseRow r : rows) {
-            if (keys.contains(r.key()) || keys.contains(r.platform()+":"+r.key())
-                    || (!courseKey.isEmpty() && courseKey.equals(r.key()))
-                    || (!courseName.isEmpty() && courseName.equals(r.name()))) out.add(r);
-        }
-        return out;
     }
 
     public void start(int port) throws IOException {
@@ -405,9 +244,10 @@ public final class WebServer {
                 writeCourseCache(cache, out);
                 yield Json.map("count", out.size(), "items", out, "cached", false);
             }
-            case "/api/accounts" -> Json.map("items", accounts.list());
+            case "/api/accounts" -> Json.map("items", loginScanner.accountsWithRealState());
             case "/api/accounts/verify" -> {
                 try {
+                    loginScanner.refresh(); // 点验证时立即重扫并更新缓存
                     List<Map<String, Object>> items = backend.verifyAllAccounts();
                     // 按账号过滤：点某个档案的「刷新」只更新该档案，不把其他账号状态一起覆盖。
                     String acc = q.get("account");
@@ -425,7 +265,7 @@ public final class WebServer {
             case "/api/tasks/get" -> objOr404(queue.get(q.get("id")));
             case "/api/proxies" -> Json.map("items", proxies.list(), "stats", proxies.stats());
             case "/api/schedules" -> Json.map("items", scheduler.list());
-            case "/api/logs" -> Json.map("logs", new ArrayList<>(logs));
+            case "/api/logs" -> Json.map("logs", logStore.recent());
             case "/api/logs/full" -> {
                 int lim = 1000;
                 try { lim = Integer.parseInt(q.getOrDefault("limit", "1000")); } catch (Exception ignored) {}
@@ -487,7 +327,7 @@ public final class WebServer {
             case "/api/schedules/create" -> scheduler.create(data);
             case "/api/schedules/remove" -> Json.map("ok", scheduler.remove(Json.str(data, "id")));
             case "/api/schedules/toggle" -> Json.map("ok", scheduler.toggle(Json.str(data, "id"), Boolean.TRUE.equals(data.get("enabled"))));
-            case "/api/logs/clear" -> { logs.clear(); yield Json.map("ok", true); }
+            case "/api/logs/clear" -> { logStore.clearRecent(); yield Json.map("ok", true); }
             case "/api/config/save" -> writeConfig(Json.str(data, "account"), data.get("items"));
             default -> Json.map("error", "not found", "path", path);
         };
@@ -496,38 +336,28 @@ public final class WebServer {
     private Object submitTask(Map<String, Object> data) {
         String action = Json.str(data, "action"), name = Json.str(data, "name", action);
         TaskQueue.Task t = queue.submit(name, action, Json.str(data, "account"),
-                task -> { try { executeAction(action, data, task); }
+                task -> { try { taskExecutor.execute(action, data, task); }
                           catch (Exception e) { throw new RuntimeException(e); } });
         return Json.map("task_id", t.id, "ok", true);
     }
 
     /** 课程缓存路径：profiles/<slug>/state/courses_cache.json。 */
-    private Path courseCachePath(String slug) { return stateCachePath(slug, "courses_cache.json"); }
+    private Path courseCachePath(String slug) { return cacheStore.path(resolveSlug(slug), "courses_cache.json"); }
 
     /** 档案 state 目录下的缓存文件路径（课程/作业共用）。 */
     private Path stateCachePath(String slug, String fileName) {
-        String s = slug;
-        if (s == null || s.isBlank()) {
-            try { s = backend.profiles().currentSlug(); } catch (Exception e) { s = "default"; }
-        }
-        Path dir = safeStateDir(s);
-        return dir == null ? null : dir.resolve(fileName);
+        return cacheStore.path(resolveSlug(slug), fileName);
     }
 
-    private List<Object> readCourseCache(Path p) {
-        if (p == null || !Files.exists(p)) return List.of();
-        try {
-            return new ArrayList<>(Json.arr(Json.parse(Files.readString(p, StandardCharsets.UTF_8))));
-        } catch (Exception e) { return List.of(); }
+    /** 空 slug 回退到当前档案。 */
+    private String resolveSlug(String slug) {
+        if (slug != null && !slug.isBlank()) return slug;
+        try { return backend.profiles().currentSlug(); } catch (Exception e) { return "default"; }
     }
 
-    private void writeCourseCache(Path p, List<Map<String, Object>> rows) {
-        if (p == null) return;
-        try {
-            Files.createDirectories(p.getParent());
-            Files.writeString(p, Json.stringify(rows), StandardCharsets.UTF_8);
-        } catch (Exception e) { addLog("warn", "课程缓存写入失败：" + e.getMessage()); }
-    }
+    private List<Object> readCourseCache(Path p) { return cacheStore.read(p); }
+
+    private void writeCourseCache(Path p, List<Map<String, Object>> rows) { cacheStore.write(p, rows); }
 
     /** 可配置项清单：[section, key, 中文标签, 类型, 归属平台]。归属平台决定设置页分组。 */
     private static final String[][] CONFIG_FIELDS = {

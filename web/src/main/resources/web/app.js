@@ -154,7 +154,7 @@ async function pagePlatforms(){
     <button class="btn sm" id="verifyBtn" onclick="verifyAllAccounts()">验证所有账号状态</button>
     <button class="btn sm" onclick="newAccountPrompt()">+ 新建账号</button>
     </div>
-    <div class="desc" style="margin-top:6px">每个账号独立保存三个平台的登录态。卡片显示状态，点平台「登录」进行扫码或导入。</div></div>
+    <div class="desc" style="margin-top:6px">每个账号独立保存三个平台的登录态。系统每 3 分钟自动扫描真实登录态；卡片显示有效/已失效/未登录，点平台「登录」进行扫码或导入。</div></div>
     <div id="platCards" class="grid g2"></div>`;
   await loadAccounts();
   await loadNicknames();
@@ -170,14 +170,13 @@ function normState(v){
 }
 function stateBadge(v, verified){
   const st=normState(v);
-  if(verified){
-    if(st==='VALID') return '<span class="tag ok">有效</span>';
-    if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
-    if(st==='ERROR') return '<span class="tag err">错误</span>';
-    return '<span class="tag warn">未登录</span>'; // NONE / FILE / 未知：探测确认无有效登录，仍保持黄色提醒
-  }
+  // 真实三态字符串（VALID/EXPIRED/NONE/ERROR）优先，无论是否点过验证
+  if(st==='VALID') return '<span class="tag ok">有效</span>';
+  if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
+  if(st==='ERROR') return '<span class="tag err">错误</span>';
+  if(st==='NONE') return '<span class="tag warn">未登录</span>';
+  // 仅文件态 bool（旧数据）：已登录绿、否则黄
   if(st==='FILE') return '<span class="tag ok">已登录</span>';
-  if(st==='EXPIRED'||st==='ERROR') return '<span class="tag err">已失效</span>';
   return '<span class="tag warn">未登录</span>';
 }
 async function renderPlatCards(){
@@ -255,16 +254,20 @@ function openLogin(plat,name,slugArg){
   } else {
     // 学习通：两种登录 tab
     body=`<div class="row" style="gap:8px;margin-bottom:10px"><button class="btn sm primary" id="tabQr" onclick="cxTab('qr')">二维码</button><button class="btn sm" id="tabPwd" onclick="cxTab('pwd')">账号密码</button></div>
-      <div id="cxQrBox"><p class="small muted">用学习通 APP 扫一扫</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">点「二维码」开始</p><button class="btn" onclick="startCxQr()">生成二维码</button></div>
+      <div id="cxQrBox"><p class="small muted">用学习通 APP 扫一扫下方二维码</p><div style="text-align:center"><img id="lmQr" style="width:220px;height:220px"></div><p id="lmMsg" class="small muted">正在生成二维码…</p></div>
       <div id="cxPwdBox" style="display:none"><input id="cxUser" placeholder="账号" style="width:100%;margin-bottom:8px"><input id="cxPass" type="password" placeholder="密码" style="width:100%;margin-bottom:8px"><button class="btn primary" onclick="doCxPwd()">登录</button></div>`;
   }
   $('lmBody').innerHTML=body;
   window._loginPlat=plat; window._loginSlug=slug;
+  // 智慧树与学习通进入登录框即自动获取二维码，无需手动点击
   if(plat==='zhs') startQr('zhs');
+  else if(plat==='chaoxing') startQr('chaoxing');
 }
 function cxTab(t){
   $('cxQrBox').style.display=t==='qr'?'':'none'; $('cxPwdBox').style.display=t==='pwd'?'':'none';
   $('tabQr').className='btn sm '+(t==='qr'?'primary':''); $('tabPwd').className='btn sm '+(t==='pwd'?'primary':'');
+  // 切回二维码且还没出码时自动获取
+  if(t==='qr'){ const img=$('lmQr'); if(img && !img.src) startQr('chaoxing'); }
 }
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
