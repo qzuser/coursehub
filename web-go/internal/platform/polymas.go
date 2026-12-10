@@ -2,7 +2,6 @@ package platform
 
 import (
 	"fmt"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -66,7 +65,7 @@ func (s *Zhs) polymasTermOf(cid string) (int, error) {
 
 func (s *Zhs) polymasClassOf(cid string, term int) (string, error) {
 	o, err := s.polymasPost("/student-course/student/classList",
-		fmt.Sprintf(`{"courseId":"%s","term":%d}`, jq(cid), term))
+		fmt.Sprintf(`{"courseId":"%s","term":%d}`, cid, term))
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +77,7 @@ func (s *Zhs) polymasClassOf(cid string, term int) (string, error) {
 }
 
 func (s *Zhs) polymasFolder(cid string, term int) (string, error) {
-	o, err := s.polymasGet(fmt.Sprintf("/teacher-course/library/course/findStudyLibraryByCourseId?courseId=%s&term=%d", url.QueryEscape(cid), term))
+	o, err := s.polymasGet(fmt.Sprintf("/teacher-course/library/course/findStudyLibraryByCourseId?courseId=%s&term=%d", cid, term))
 	if err != nil {
 		return "", err
 	}
@@ -115,7 +114,7 @@ func (s *Zhs) statPolymas(row core.CourseRow) (int, int, error) {
 		return 0, 0, nil
 	}
 	tree, err := s.polymasPost("/student-course/study/student/resource/queryTree",
-		fmt.Sprintf(`{"libraryFolderId":"%s","classId":"%s","courseId":"%s","term":%d}`, jq(folder), jq(classID), jq(cid), term))
+		fmt.Sprintf(`{"libraryFolderId":"%s","classId":"%s","courseId":"%s","term":%d}`, folder, classID, cid, term))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -142,7 +141,7 @@ func polymasWalk(nodes interface{}, out *[]map[string]interface{}) {
 
 func (s *Zhs) polymasDetail(cid, folder, rid string, term int) (map[string]interface{}, error) {
 	o, err := s.polymasPost("/student-course/study/student/resource/detail",
-		fmt.Sprintf(`{"courseId":"%s","libraryFolderId":"%s","resourceId":"%s","term":%d}`, jq(cid), jq(folder), jq(rid), term))
+		fmt.Sprintf(`{"courseId":"%s","libraryFolderId":"%s","resourceId":"%s","term":%d}`, cid, folder, rid, term))
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +160,7 @@ func (s *Zhs) polymasReport(cid, rid string, start, end int) (map[string]interfa
 		start, end,
 		now.Add(time.Duration(start)*time.Second).Format(f),
 		now.Add(time.Duration(end)*time.Second).Format(f),
-		end-start, jq(cid), jq(rid))
+		end-start, cid, rid)
 	return s.polymasPost("/student-course/study/student/record/report", body)
 }
 
@@ -193,7 +192,7 @@ func (s *Zhs) brushPolymas(row core.CourseRow, cb func(string, float64, string))
 		return nil
 	}
 	tree, err := s.polymasPost("/student-course/study/student/resource/queryTree",
-		fmt.Sprintf(`{"libraryFolderId":"%s","classId":"%s","courseId":"%s","term":%d}`, jq(folder), jq(classID), jq(cid), term))
+		fmt.Sprintf(`{"libraryFolderId":"%s","classId":"%s","courseId":"%s","term":%d}`, folder, classID, cid, term))
 	if err != nil {
 		return err
 	}

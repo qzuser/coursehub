@@ -62,5 +62,37 @@ public final class LogStore {
         return Json.map("ok", true, "items", out);
     }
 
+    /** 任务动态：按账号/标签/平台过滤全量日志。 */
+    public java.util.List<Map<String, Object>> activity(String account, String tag, String platform, int limit) {
+        java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+        if (!Files.exists(fullLogPath)) return out;
+        try {
+            java.util.List<String> lines = Files.readAllLines(fullLogPath, StandardCharsets.UTF_8);
+            for (int i = lines.size() - 1; i >= 0 && out.size() < limit; i--) {
+                String line = lines.get(i).trim(); if (line.isEmpty()) continue;
+                Map<String, Object> e = Json.obj(Json.parse(line));
+                if (account != null && !account.isEmpty() && !account.equals(Json.str(e, "account"))) continue;
+                if (tag != null && !tag.isEmpty() && !tag.equals(Json.str(e, "tag"))) continue;
+                if (platform != null && !platform.isEmpty() && !platform.equals(Json.str(e, "platform"))) continue;
+                out.add(e);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** 全量日志里出现过的标签（供任务动态筛选）。 */
+    public java.util.Map<String, Object> activityTags() {
+        java.util.Set<String> tags = new java.util.LinkedHashSet<>();
+        if (Files.exists(fullLogPath)) {
+            try {
+                for (String line : Files.readAllLines(fullLogPath, StandardCharsets.UTF_8)) {
+                    String t = Json.str(Json.obj(Json.parse(line.trim())), "tag");
+                    if (!t.isEmpty()) tags.add(t);
+                }
+            } catch (Exception ignored) {}
+        }
+        return Json.map("ok", true, "tags", new java.util.ArrayList<>(tags));
+    }
+
     public void clearRecent() { synchronized (recent) { recent.clear(); } }
 }

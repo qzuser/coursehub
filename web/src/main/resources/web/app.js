@@ -8,7 +8,12 @@ const platLabel = k => (PLATS.find(p=>p[0]===k)||[k,k])[1];
 const platOptions = (sel='') => `<option value="" ${sel===''?'selected':''}>全部平台</option>`+PLATS.map(([v,n])=>`<option value="${v}" ${v===sel?'selected':''}>${n}</option>`).join('');
 async function loadAccounts(){ const d=await api('/api/accounts'); ACCOUNTS=d.items||[]; return ACCOUNTS; }
 const accountOptions = (withAll=false) => (withAll?`<option value="">全部账号</option>`:'')+ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===selectedAccount?'selected':''}>${esc(a.name)}</option>`).join('');
-function setAccount(v){ selectedAccount=v; localStorage.setItem('ch-account',v); refresh(); }
+function setAccount(v){
+  selectedAccount=v; localStorage.setItem('ch-account',v);
+  // 同步到所有页面级选择，保证进入课程/作业等页默认跟随全局账号
+  for(const k of ['courses','homework','schedules']) window['pageAccount_'+k]=v;
+  refresh();
+}
 const PAGES = [
   ['dashboard','总览','⌂','一切从这里开始，掌握全局'],
   ['platforms','平台登录','◉','所有账号的三平台登录状态与入口'],
@@ -18,23 +23,28 @@ const PAGES = [
   ['proxies','代理池','⇢','代理节点与健康检查'],
   ['schedules','计划任务','◷','定时与周期任务'],
   ['settings','设置','⚙','刷课参数与平台配置'],
+  ['activity','任务动态','◈','所有账号的刷课与作业动态'],
   ['logs','日志','≡','运行记录'],
 ];
 
-/** 页面级账号选择：必须先选账号才查找 */
+/** 页面级账号选择：默认跟随全局账号（''=全部账号），可在页面内临时覆盖 */
 function accountPicker(page, onchange){
-  const cur = window['pageAccount_'+page] || '';
+  const has=Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page);
+  const cur=has?window['pageAccount_'+page]:(selectedAccount||'');
   return `<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
     <div class="row wrap" style="gap:10px">
       <b>选择账号</b>
-      <select id="ap_${page}" style="min-width:200px" onchange="window['pageAccount_${page}']=this.value;${onchange}()">
-        <option value="">— 请先选择账号 —</option>
+      <select id="ap_${page}" style="min-width:240px;padding:8px 12px;font-size:15px" onchange="window['pageAccount_${page}']=this.value;${onchange}()">
+        <option value="" ${cur===''?'selected':''}>全部账号</option>
         ${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===cur?'selected':''}>${esc(a.name)}</option>`).join('')}
       </select>
-      <span class="small muted">课程与作业按所选账号查找</span>
+      <span class="small muted">默认全部账号；选具体账号只看该账号</span>
     </div></div>`;
 }
-function pageAcc(page){ return window['pageAccount_'+page] || ''; }
+function pageAcc(page){
+  if(Object.prototype.hasOwnProperty.call(window,'pageAccount_'+page)) return window['pageAccount_'+page];
+  return selectedAccount||'';
+}
 /** 状态保留：把每页筛选值存 localStorage，切页面回来恢复 */
 function saveFilter(name, value){ try{ localStorage.setItem('ch-filter-'+name, value); }catch(e){} }
 function getFilter(name, def){ try{ const v=localStorage.getItem('ch-filter-'+name); return v===null?def:v; }catch(e){return def} }
@@ -68,7 +78,7 @@ function renderNav(){
 }
 function go(k){ current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,settings:pageSettings,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,proxies:pageProxies,schedules:pageSchedules,settings:pageSettings,activity:pageActivity,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -116,7 +126,11 @@ async function renderProgressCard(){
     <div class="small muted" style="margin-top:6px">${esc(running.message||'')}</div></div>`;
 }
 async function pageDashboard(){
-  $('content').innerHTML=`<div class="grid g4" id="metrics"></div><div id="progCard" style="margin:16px 0"></div><div class="section" id="dash2"></div>`;
+  await loadAccounts(); // 先加载账号，否则下拉只剩"全部账号"
+  $('content').innerHTML=`<div class="dash-acc-wrap"><b>当前账号</b>
+    <select id="dashAcc" class="global-acc" onchange="setAccount(this.value)">${accountOptions(true)}</select></div>
+    <div class="grid g4" id="metrics"></div><div id="progCard" style="margin:16px 0"></div><div class="section" id="dash2"></div>`;
+  const da=$('dashAcc'); if(da) da.value=selectedAccount;
   renderProgressCard();
   if(PROG_TIMER) clearInterval(PROG_TIMER);
   PROG_TIMER=setInterval(()=>{ if(current==='dashboard') renderProgressCard(); },2000);
@@ -298,8 +312,6 @@ async function pageCourses(){
   renderCourseBody();
 }
 function renderCourseBody(){
-  const acc=pageAcc('courses');
-  if(!acc){ $('cBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找课程</div></div>'; return; }
   const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','1'), undone=getFilter('cUndone','0');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="cPlat" onchange="saveFilter('cPlat',this.value)"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
@@ -330,6 +342,12 @@ async function loadCourses(cached){
   COURSE_ROWS=d.courses||[];
   renderCoursesLocal();
 }
+function courseRowHtml(r){
+  return `<tr><td><input type="checkbox" class="cchk" value="${esc((r.account||'')+'|'+r.platform+'|'+r.key)}" data-name="${esc(r.name)}" data-acc="${esc(r.account||'')}" onchange="updateSelCount()"></td>
+    <td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
+    <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
+    <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td></tr>`;
+}
 function renderCoursesLocal(){
   const undone=$('cUndone').checked;
   const plat=$('cPlat').value;
@@ -338,14 +356,19 @@ function renderCoursesLocal(){
   if(undone) rows=rows.filter(r=>r.total>0 && r.done<r.total);
   $('cCount').textContent=`共 ${rows.length} / ${COURSE_ROWS.length} 门`;
   if(!rows.length){ $('cList').innerHTML='<div class="empty">没有课程（可点「重新扫描」）</div>'; $('cSelCount').textContent=''; return; }
-  $('cList').innerHTML=`<table><thead><tr><th style="width:32px"><input type="checkbox" onchange="document.querySelectorAll('.cchk').forEach(c=>c.checked=this.checked);updateSelCount()"></th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th></tr></thead><tbody>
-    ${rows.map(r=>`<tr><td><input type="checkbox" class="cchk" value="${esc(r.platform+'|'+r.key)}" data-name="${esc(r.name)}" onchange="updateSelCount()"></td>
-    <td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td>
-    <td><div class="row"><div class="bar" style="flex:1"><i style="width:${Math.round(r.pct||0)}%"></i></div><span class="small muted">${r.done}/${r.total}</span></div></td>
-    <td><span class="tag ${r.status&&r.status.includes('已完成')?'ok':''}">${esc(r.status)}</span></td></tr>`).join('')}
-  </tbody></table>`;
+  const multiAcc=rows.some(r=>r.account);
+  const table=(list)=>`<table><thead><tr><th style="width:32px"><input type="checkbox" onchange="this.closest('table').querySelectorAll('.cchk').forEach(c=>c.checked=this.checked);updateSelCount()"></th><th>课程</th><th>平台</th><th style="width:180px">进度</th><th>状态</th></tr></thead><tbody>${list.map(courseRowHtml).join('')}</tbody></table>`;
+  if(!multiAcc){ $('cList').innerHTML=table(rows); updateSelCount(); return; }
+  const groups={}; rows.forEach(r=>{ (groups[r.account||'']=groups[r.account||'']||[]).push(r); });
+  $('cList').innerHTML=Object.entries(groups).map(([acc,items],i)=>{
+    const label=items[0].accountName||acc||'当前账号';
+    return `<div style="margin-bottom:14px;border:1px solid var(--stroke);border-radius:10px;overflow:hidden">
+      <div class="row spread" style="padding:12px;cursor:pointer;background:var(--surface)" onclick="toggleAccGroup('accgrp${i}')"><b>${esc(label)} (${items.length} 门)</b><span class="small muted">▼ 点击展开</span></div>
+      <div id="accgrp${i}" style="display:none;padding:8px">${table(items)}</div></div>`;
+  }).join('');
   updateSelCount();
 }
+function toggleAccGroup(id){ const e=document.getElementById(id); if(e) e.style.display=e.style.display==='none'?'':'none'; }
 function updateSelCount(){
   const n=document.querySelectorAll('.cchk:checked').length;
   const el=$('cSelCount'); if(el) el.textContent=n?`已选 ${n} 门`:'';
@@ -353,12 +376,12 @@ function updateSelCount(){
 async function queueBrushSelected(){
   const picked=[...document.querySelectorAll('.cchk:checked')];
   if(!picked.length){ toast('请先勾选课程'); return; }
-  // 按平台分组提交，每组一个任务
+  // 按账号+平台分组提交，每组一个任务
   const groups={};
-  picked.forEach(c=>{ const [plat,key]=c.value.split('|'); (groups[plat]=groups[plat]||[]).push({key,name:c.dataset.name}); });
+  picked.forEach(c=>{ const [acc,plat,key]=c.value.split('|'); const g=groups[acc||'_']=groups[acc||'_']||{}; (g[plat||'all']=g[plat||'all']||[]).push({key,name:c.dataset.name}); });
   let taskId='';
-  for(const [plat,items] of Object.entries(groups)){
-    const d=await post('/api/tasks/submit',{action:'brush',name:`刷课 ${plat} ${items.length} 门`,platform:plat,keys:items.map(i=>i.key),account:pageAcc('courses')});
+  for(const [acc,plats] of Object.entries(groups)) for(const [plat,items] of Object.entries(plats)){
+    const d=await post('/api/tasks/submit',{action:'brush',name:`刷课 ${plat} ${items.length} 门`,platform:plat,keys:items.map(i=>i.key),account:acc==='_'?'':acc});
     if(d.task_id) taskId=d.task_id;
   }
   toast(taskId?'已加入队列：'+taskId:'提交失败'); go('tasks');
@@ -372,8 +395,6 @@ async function pageHomework(){
   renderHomeworkBody();
 }
 function renderHomeworkBody(){
-  const acc=pageAcc('homework');
-  if(!acc){ $('hBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找作业</div></div>'; return; }
   let plat=getFilter('hPlat',''); if(plat==='all') plat='';
   const undone=getFilter('hUndone','1'), course=getFilter('hCourse','');
   $('hBody').innerHTML=`<div class="card"><div class="toolbar">
@@ -411,18 +432,20 @@ function renderHomework(){
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   const sel=$('hSelCount'); if(sel){ sel.textContent=HW_SELECTED.size?`已选 ${HW_SELECTED.size} 项`:''; }
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
-  const groups={};
-  rows.forEach(r=>{ (groups[r.course]=groups[r.course]||[]).push(r); });
-  $('hList').innerHTML=Object.entries(groups).map(([courseName,items])=>{
-    const cls='hck-'+String(courseName).replace(/[^\w]/g,'_');
-    const allChecked=items.length>0 && items.every(r=>HW_SELECTED.has(r.key));
-    return `<div style="margin-bottom:18px">
-      <div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)">
-        <b>${esc(courseName)}</b><span class="small muted">${items.length} 项作业</span></div>
+  const multiAcc=rows.some(r=>r.account);
+  const byAcc={}; rows.forEach(r=>{ (byAcc[r.account||'']=byAcc[r.account||'']||[]).push(r); });
+  $('hList').innerHTML=Object.entries(byAcc).map(([acc,accRows],ai)=>{
+    const accLabel=accRows[0].accountName||acc||'当前账号';
+    const cg={}; accRows.forEach(r=>{ (cg[r.course]=cg[r.course]||[]).push(r); });
+    const inner=Object.entries(cg).map(([courseName,items])=>{
+      const cls='hck-'+String(acc).replace(/[^\w]/g,'_')+'-'+String(courseName).replace(/[^\w]/g,'_');
+      const allChecked=items.length>0 && items.every(r=>HW_SELECTED.has(r.key));
+      return `<div style="margin-bottom:18px"><div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)"><b>${esc(courseName)}</b><span class="small muted">${items.length} 项作业</span></div>
       <table><thead><tr><th style="width:32px"><input type="checkbox" class="grp-${esc(cls)}" ${allChecked?'checked':''} onchange="toggleHwGroup('${esc(cls)}',this.checked)"></th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-        ${items.map(r=>`<tr class="hw-row" style="cursor:pointer" onclick="toggleHw(this)"><td><input type="checkbox" class="hck ${esc(cls)}" value="${esc(r.key)}" ${HW_SELECTED.has(r.key)?'checked':''} onclick="event.stopPropagation()" onchange="setHw(this.value,this.checked)"></td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
-      </tbody></table>
-    </div>`;
+      ${items.map(r=>`<tr class="hw-row" style="cursor:pointer" onclick="toggleHw(this)"><td><input type="checkbox" class="hck ${esc(cls)}" value="${esc(r.key)}" data-acc="${esc(r.account||'')}" ${HW_SELECTED.has(r.key)?'checked':''} onclick="event.stopPropagation()" onchange="setHw(this.value,this.checked)"></td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
+      </tbody></table></div>`;
+    }).join('');
+    return multiAcc?`<div style="margin-bottom:18px;border:1px solid var(--stroke);border-radius:10px;overflow:hidden"><div class="row spread" style="padding:12px;cursor:pointer;background:var(--surface)" onclick="toggleAccGroup('hwacc${ai}')"><b>${esc(accLabel)} (${accRows.length} 项)</b><span class="small muted">▼ 点击展开</span></div><div id="hwacc${ai}" style="display:none;padding:8px">${inner}</div></div>`:inner;
   }).join('');
 }
 function setHw(key, checked){ if(checked) HW_SELECTED.add(key); else HW_SELECTED.delete(key); renderHomework(); }
@@ -434,9 +457,15 @@ function toggleHwGroup(cls, checked){
 async function doHomework(){
   const keys=[...HW_SELECTED];
   if(!keys.length){ toast('请先勾选作业'); return; }
-  const d=await post('/api/tasks/submit',{action:'doHomework',name:'做作业 '+keys.length+' 项',keys,account:pageAcc('homework')});
-  if(d.task_id) HW_SELECTED.clear();
-  toast(d.task_id?'已加入队列':'提交失败'); go('tasks');
+  // 按账号分组提交
+  const byAcc={}; keys.forEach(k=>{ const el=[...document.querySelectorAll('.hck')].find(c=>c.value===k); const a=el?.dataset.acc||pageAcc('homework'); (byAcc[a]=byAcc[a]||[]).push(k); });
+  let n=0;
+  for(const [acc,ks] of Object.entries(byAcc)){
+    const d=await post('/api/tasks/submit',{action:'doHomework',name:'做作业 '+ks.length+' 项',keys:ks,account:acc});
+    if(d.task_id) n++;
+  }
+  if(n) HW_SELECTED.clear();
+  toast(n?'已加入队列':'提交失败'); go('tasks');
 }
 
 /* ---------- 队列池 ---------- */
@@ -568,6 +597,35 @@ async function saveConfig(){
   const d=await post('/api/config/save',{items});
   toast(d.ok?('已保存 '+d.count+' 项全局配置'):('失败：'+(d.message||'')));
   if(d.ok) loadConfig();
+}
+
+/* ---------- 任务动态 ---------- */
+let ACT_ACC='', ACT_TAG='', ACT_PLAT='';
+const TAG_META={'task-start':'任务开始','filter':'筛选','course-start':'课程开始','chapter':'章节','course-done':'课程完成','task-end':'任务结束','homework':'作业','login':'登录'};
+async function pageActivity(){
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">任务动态</h3><span class="spacer"></span>
+    <select id="actAcc" onchange="ACT_ACC=this.value;renderActivity()"><option value="">全部账号</option></select>
+    <select id="actPlat" onchange="ACT_PLAT=this.value;renderActivity()"><option value="">全部平台</option>${PLATS.map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select>
+    <select id="actTag" onchange="ACT_TAG=this.value;renderActivity()"><option value="">全部类型</option></select>
+    <button class="btn sm" onclick="pageActivity()">↻</button></div><div id="actList"></div></div>`;
+  const [tags,accs]=await Promise.all([api('/api/logs/activity/tags'),api('/api/accounts')]);
+  const tagSel=$('actTag'); if(tagSel) tagSel.innerHTML='<option value="">全部类型</option>'+(tags.tags||[]).map(t=>`<option value="${esc(t)}" ${t===ACT_TAG?'selected':''}>${esc(TAG_META[t]||t)}</option>`).join('');
+  const accSel=$('actAcc'); if(accSel) accSel.innerHTML='<option value="">全部账号</option>'+(accs.items||[]).map(a=>`<option value="${esc(a.slug)}" ${a.slug===ACT_ACC?'selected':''}>${esc(a.name)}</option>`).join('');
+  if($('actAcc')) $('actAcc').value=ACT_ACC;
+  if($('actPlat')) $('actPlat').value=ACT_PLAT;
+  if($('actTag')) $('actTag').value=ACT_TAG;
+  renderActivity();
+}
+async function renderActivity(){
+  let u='/api/logs/activity?limit=300';
+  if(ACT_ACC) u+=`&account=${encodeURIComponent(ACT_ACC)}`;
+  if(ACT_PLAT) u+=`&platform=${encodeURIComponent(ACT_PLAT)}`;
+  if(ACT_TAG) u+=`&tag=${encodeURIComponent(ACT_TAG)}`;
+  const d=await api(u); const rows=d.items||[];
+  const el=$('actList'); if(!el) return;
+  el.innerHTML=rows.length?rows.map(r=>`<div style="padding:8px 0;border-bottom:1px solid var(--stroke)">
+    <div class="row spread"><span class="tag ${r.level==='ok'?'ok':r.level==='warn'||r.level==='err'?'err':''}">${esc(TAG_META[r.tag]||r.tag||r.level)}</span><span class="small muted">${esc(r.account||'')} ${esc(r.platform||'')} · ${new Date(r.time).toLocaleString()}</span></div>
+    <div style="margin-top:4px">${esc(r.message)}</div></div>`).join(''):'<div class="empty">暂无动态，刷课/做作业后会记录</div>';
 }
 
 /* ---------- 日志 ---------- */

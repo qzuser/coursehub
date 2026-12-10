@@ -15,7 +15,6 @@ const PAGES = [
   ['courses','课程','▤','三平台课程与章节进度'],
   ['homework','作业','✓','扫描、勾选、提交作业'],
   ['tasks','队列池','⇄','任务队列与并发控制'],
-  ['settings','设置','⚙','刷课参数与外观偏好'],
   ['logs','日志','≡','运行记录'],
 ];
 
@@ -25,7 +24,7 @@ function accountPicker(page, onchange){
   return `<div class="card" style="margin-bottom:16px;border-left:3px solid var(--hi)">
     <div class="row wrap" style="gap:10px">
       <b>选择账号</b>
-      <select id="ap_${page}" style="min-width:200px" onchange="window['pageAccount_${page}']=this.value;${onchange}()">
+      <select id="ap_${esc(page)}" style="min-width:200px" onchange="window[${js('pageAccount_'+page)}]=this.value;${onchange}()">
         <option value="">— 请先选择账号 —</option>
         ${ACCOUNTS.map(a=>`<option value="${esc(a.slug)}" ${a.slug===cur?'selected':''}>${esc(a.name)}</option>`).join('')}
       </select>
@@ -40,8 +39,7 @@ function getFilter(name, def){ try{ const v=localStorage.getItem('ch-filter-'+na
 const $ = id => document.getElementById(id);
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // js：把值安全地嵌入 inline onclick/onchange 的 JS 字符串上下文。
-// " 编码为 &quot; 避免提前闭合 HTML 属性；HTML 解析时再还原为 JS 字符串分隔符。
-const js = s => JSON.stringify(String(s??'')).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026').replace(/"/g,'&quot;');
+const js = v => JSON.stringify(String(v??'')).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026').replace(/"/g,'&quot;');
 async function api(path, opts){
   try{
     const r = await fetch(API+path, opts);
@@ -54,17 +52,16 @@ async function api(path, opts){
   }catch(e){ toast('请求失败：'+e.message); return {error:e.message}; }
 }
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2400); }
-const qrSrc = b64 => String(b64||'').startsWith('data:') ? b64 : 'data:image/png;base64,'+b64;
 function post(path,data){ return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})}); }
 
 function renderNav(){
-  $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${ic}</span><span>${t}</span></button>`).join('');
+  $('nav').innerHTML = PAGES.map(([k,t,ic])=>`<button class="${k===current?'active':''}" onclick="go(${js(k)})"><span class="ic">${esc(ic)}</span><span>${esc(t)}</span></button>`).join('');
   const p = PAGES.find(x=>x[0]===current);
   $('title').textContent = p[1]; $('subtitle').textContent = p[3];
 }
 function go(k){ if(window._taskTimer){clearInterval(window._taskTimer);window._taskTimer=null;} current=k; renderNav(); refresh(); }
 
-function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,settings:pageSettings,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
+function refresh(){ renderNav(); loadAccounts().then(()=>renderTop()); const fn={dashboard:pageDashboard,platforms:pagePlatforms,courses:pageCourses,homework:pageHomework,tasks:pageTasks,logs:pageLogs}[current]; fn&&fn(); api('/api/health').then(h=>{
   const el=$('health'); const ok=h&&h.ok; el.className='pill '+(ok?'ok':'err'); el.innerHTML=`<span class="dot"></span>${ok?'服务在线':'离线'}`;
 }); }
 function renderTop(){ const bar=document.querySelector('.top-actions'); if(!bar) return;
@@ -90,7 +87,28 @@ async function pageDashboard(){
 }
 
 /* ---------- 平台登录（所有账号卡片） ---------- */
-let PLAT_STATUS=[];  // 验证结果缓存
+let PLAT_STATUS=[];  // 验证结果缓存：每项 {slug,name,zhs,icve,chaoxing}
+const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
+// 统一登录态判定：验证接口返回 VALID/EXPIRED/NONE 字符串；账号列表返回 bool（文件存在）。
+// 任何不在白名单里的值（含 true、"true"、undefined）都不应被当成 VALID。
+function normState(v){
+  if(v==='VALID'||v==='EXPIRED'||v==='NONE'||v==='ERROR') return v;
+  if(v===true||v===1||v==='1'||v==='true') return 'FILE';
+  return 'NONE';
+}
+// 卡片徽标：verified=true 用三态文案，否则只按文件存在显示"已登录/未登录"。
+function stateBadge(v, verified){
+  const st=normState(v);
+  if(verified){
+    if(st==='VALID') return '<span class="tag ok">有效</span>';
+    if(st==='EXPIRED') return '<span class="tag err">已失效</span>';
+    if(st==='ERROR') return '<span class="tag err">错误</span>';
+    return '<span class="tag">未登录</span>'; // NONE / FILE / 未知：经探测确认无有效登录
+  }
+  if(st==='FILE') return '<span class="tag warn">已登录</span>';
+  if(st==='EXPIRED'||st==='ERROR') return '<span class="tag err">已失效</span>';
+  return '<span class="tag warn">未登录</span>';
+}
 async function pagePlatforms(){
   if(!document.getElementById('loginModal')){
     const d=document.createElement('div'); d.id='loginModal';
@@ -109,19 +127,15 @@ async function pagePlatforms(){
   renderPlatCards();
 }
 async function renderPlatCards(){
-  let statusMap={};
+  // 有验证缓存时：每个账号用自己那一行做三态判定；没验证过才回退到 /api/accounts 的 bool。
+  const statusMap={};
   if(PLAT_STATUS.length) for(const r of PLAT_STATUS) statusMap[r.slug]=r;
   const cards=ACCOUNTS.map(a=>{
-    const st=statusMap[a.slug]||a;
-    const badge=(v,persisted)=>{
-      if(persisted){
-        const cls=v==='VALID'?'ok':v==='EXPIRED'?'err':v==='ERROR'?'err':'warn';
-        return `<span class="tag ${cls}">${STATE_LABEL[v]||v}</span>`;
-      }
-      return `<span class="tag ${v?'ok':'warn'}">${v?'已登录（未刷新）':'未登录'}</span>`;
-    };
+    const st=statusMap[a.slug];
+    const verified=!!st;
+    const source=verified?st:a;
     const row=(key,n)=>`<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--stroke)">
-      <span>${n}</span><div class="row" style="gap:8px">${badge(st[key],!!statusMap[a.slug])}
+      <span>${n}</span><div class="row" style="gap:8px">${stateBadge(source[key],verified)}
       <button class="btn sm" onclick="openLogin(${js(key)},${js(n)},${js(a.slug)})">登录</button></div></div>`;
     return `<div class="card"><div class="row spread">
       <div><h3 style="margin:0;display:inline">${esc(a.name)}</h3>
@@ -135,18 +149,14 @@ async function renderPlatCards(){
   }).join('');
   $('platCards').innerHTML=cards||'<div class="card"><div class="empty">暂无账号，请先到「管理账号」新建</div></div>';
 }
-const STATE_LABEL={VALID:'有效',EXPIRED:'已失效',NONE:'未登录',ERROR:'错误'};
-function refreshAccount(slug){
-  api('/api/accounts/verify?account='+encodeURIComponent(slug)).then(d=>{
-    PLAT_STATUS=mergePlatformStatus(PLAT_STATUS,d.items||[]);
-    renderPlatCards();
-    toast('已刷新 '+slug+' 的状态');
-  });
-}
-function mergePlatformStatus(oldItems,newItems){
-  const m={}; for(const r of (oldItems||[])) m[r.slug]=r;
-  for(const r of (newItems||[])) m[r.slug]=r;
-  return Object.values(m);
+async function refreshAccount(slug){
+  // 只探测该账号：接口按 account 过滤，避免把其他账号的缓存一并覆盖。
+  const d=await api('/api/accounts/verify?account='+encodeURIComponent(slug));
+  const items=d.items||[];
+  PLAT_STATUS=PLAT_STATUS.filter(r=>r.slug!==slug).concat(items);
+  await loadAccounts();
+  renderPlatCards();
+  toast('已刷新 '+slug+' 的状态');
 }
 async function switchAccount(slug){
   await post('/api/accounts/switch',{slug});
@@ -168,9 +178,9 @@ async function newAccountPrompt(){
 async function verifyAllAccounts(){
   const btn=$('verifyBtn'); if(btn){btn.disabled=true;btn.textContent='验证中…';}
   const d=await api('/api/accounts/verify');
+  PLAT_STATUS=d.items||[];
   if(btn){btn.disabled=false;btn.textContent='验证所有账号状态';}
   await loadAccounts();
-  PLAT_STATUS=mergePlatformStatus(PLAT_STATUS,d.items||[]);
   if(current==='platforms') renderPlatCards();
   toast('验证完成');
 }
@@ -202,21 +212,17 @@ function cxTab(t){
 async function startQr(plat){
   const d=await post('/api/qrlogin/start',{slug:window._loginSlug,platform:plat});
   if(!d.id){ toast('二维码生成失败'); return; }
-  if(d.qr) $('lmQr').src=qrSrc(d.qr);
+  if(d.qr) $('lmQr').src='data:image/png;base64,'+d.qr;
   if(window._qrTimer) clearInterval(window._qrTimer);
   window._qrTimer=setInterval(async()=>{
     const st=await api('/api/login/poll?platform='+plat+'&id='+d.id);
     $('lmMsg').textContent=st.message||st.state;
-    if(st.qr && !$('lmQr').src) $('lmQr').src=qrSrc(st.qr);
-    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refreshAfterLogin();},800); }
+    if(st.qr && !$('lmQr').src) $('lmQr').src='data:image/png;base64,'+st.qr;
+    if(st.state==='success'){ clearInterval(window._qrTimer); toast('登录成功'); PLAT_STATUS=[]; setTimeout(()=>{closeLogin();refresh();},800); }
     else if(st.state==='failed'||st.state==='expired'){ clearInterval(window._qrTimer); toast(st.message); }
   },1200);
 }
 function startCxQr(){ startQr('chaoxing'); }
-async function refreshAfterLogin(){
-  try { await api('/api/accounts/verify'); } catch(e) {}
-  await refresh();
-}
 async function doCxPwd(){
   const d=await post('/api/login/password',{slug:window._loginSlug,username:$('cxUser').value,password:$('cxPass').value});
   toast(d.message||''); if(d.ok){ closeLogin(); refresh(); }
@@ -234,7 +240,7 @@ async function pageCourses(){
 function renderCourseBody(){
   const acc=pageAcc('courses');
   if(!acc){ $('cBody').innerHTML='<div class="card"><div class="empty">请先选择账号，再查找课程</div></div>'; return; }
-  const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','1'), undone=getFilter('cUndone','1');
+  const plat=getFilter('cPlat','all'), deep=getFilter('cDeep','1'), undone=getFilter('cUndone','0');
   $('cBody').innerHTML=`<div class="card"><div class="toolbar">
     <select id="cPlat"><option value="all">全部课程</option>${PLATS.map(([v,n])=>`<option value="${v}" ${v===plat?'selected':''}>${n}</option>`).join('')}</select>
     <label class="small muted"><input type="checkbox" id="cDeep" ${deep==='1'?'checked':''}> 含章节进度</label>
@@ -278,8 +284,7 @@ function renderCoursesLocal(){
   </tbody></table>`;
 }
 async function queueBrush(plat,key,name){
-  const row=COURSE_ROWS.find(r=>r.platform===plat && r.key===key);
-  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],courses:row?[row]:[],account:pageAcc('courses')});
+  const d=await post('/api/tasks/submit',{action:'brush',name:'刷课 '+name,platform:plat,keys:[key],account:pageAcc('courses')});
   toast(d.task_id?'已加入队列：'+d.task_id:'提交失败'); go('tasks');
 }
 
@@ -330,16 +335,16 @@ function renderHomework(){
   $('hCount').textContent=`共 ${rows.length} 项 / ${HW_ROWS.length} 项`;
   if(!rows.length){ $('hList').innerHTML='<div class="empty">没有作业</div>'; return; }
   // 按课程分组
-  const groups={};
+  const groups=Object.create(null);
   rows.forEach(r=>{ (groups[r.course]=groups[r.course]||[]).push(r); });
   $('hList').innerHTML=Object.entries(groups).map(([course,items])=>`
     <div style="margin-bottom:18px">
       <div class="row spread" style="padding:8px 0;border-bottom:2px solid var(--stroke)">
         <b>${esc(course)}</b><span class="small muted">${items.length} 项作业</span></div>
-      <table><thead><tr><th><input type="checkbox" onchange="document.querySelectorAll('.hck-${esc(course).replace(/[^\w]/g,'_')}').forEach(c=>c.checked=this.checked)"></th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
-        ${items.map(r=>`<tr><td><input type="checkbox" class="hck hck-${esc(course).replace(/[^\w]/g,'_')}" value="${esc(r.key)}"></td><td>${esc(r.name)}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
+      <table><thead><tr><th>${items.some(r=>r.platform==='zhs')?'<input type="checkbox" aria-label="全选本课程的智慧树作业" onchange="this.closest(\'table\').querySelectorAll(\'.hck\').forEach(c=>c.checked=this.checked)">':''}</th><th>作业</th><th>平台</th><th>状态</th></tr></thead><tbody>
+        ${items.map(r=>`<tr><td>${r.platform==='zhs'?`<input type="checkbox" class="hck" aria-label="选择作业" value="${esc(r.key)}">`:''}</td><td>${esc(r.name)}${r.platform==='chaoxing'?' <a href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">前往学习通手动作答</a>':r.platform==='icve'?' <span class="small muted">仅查看</span>':''}</td><td><span class="tag">${esc(r.platform_name||platLabel(r.platform))}</span></td><td><span class="tag ${r.state&&r.state.includes('未')?'warn':'ok'}">${esc(r.state)}</span></td></tr>`).join('')}
       </tbody></table>
-    </div>`).join('')+'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">做选中的作业</button></div>';
+    </div>`).join('')+(rows.some(r=>r.platform==='zhs')?'<div style="margin-top:14px"><button class="btn primary" onclick="doHomework()">提交选中的智慧树作业</button></div>':'');
 }
 async function doHomework(){
   const keys=[...document.querySelectorAll('.hck:checked')].map(c=>c.value);
@@ -370,33 +375,11 @@ async function cancelTask(id){ await post('/api/tasks/cancel',{id}); toast('已�
 
 /* ---------- 日志 ---------- */
 async function pageLogs(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>运行日志</h3><span class="spacer"></span><button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="pageLogs()">↻</button></div><div class="logbox" id="logBox"></div></div>`;
+  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3>运行日志</h3><span class="spacer"></span><button class="btn sm" onclick="clearLogs()">清空</button><button class="btn sm" onclick="refresh()">↻</button></div><div class="logbox" id="logBox"></div></div>`;
   const d=await api('/api/logs'); const rows=d.logs||[];
-  window._logNext=d.next||0;
   $('logBox').innerHTML=rows.length?rows.map(l=>`<div class="logline"><span class="t">${new Date(l.time).toLocaleTimeString()}</span><span class="lv lv-${esc(l.level)}">${esc(l.level.toUpperCase())}</span><span>${esc(l.message)}</span></div>`).join(''):'<div class="empty">暂无日志</div>';
 }
 async function clearLogs(){ await post('/api/logs/clear',{}); refresh(); }
-
-/* ---------- 设置 ---------- */
-async function pageSettings(){
-  $('content').innerHTML=`<div class="card"><div class="toolbar"><h3 style="margin:0">刷课设置</h3><span class="spacer"></span><button class="btn sm primary" onclick="saveWebSettings()">保存</button></div>
-    <div class="desc" style="margin-top:8px">设置写入当前账号的 config.ini，后续刷课与作业读取。</div>
-    <div id="settingRows" class="row wrap" style="gap:12px;margin-top:14px"></div></div>`;
-  $('settingRows').innerHTML=`<label>智慧树并发 <input id="setZhJobs" type="number" min="1" max="1" value="1"></label>
-    <label>智慧树倍速 <input id="setZhSpeed" type="number" min="1" max="100" value="4"></label>
-    <label>学习通并发 <input id="setCxJobs" type="number" min="4" max="8" value="4"></label>
-    <label><input id="setRequireAll" type="checkbox" checked> 题库门禁</label>
-    <label><input id="setTiku" type="checkbox" checked> 启用题库</label>`;
-}
-async function saveWebSettings(){
-  const d=await post('/api/settings',{
-    account: selectedAccount||'default',
-    zhs_jobs: Number($('setZhJobs').value), zhs_speed: Number($('setZhSpeed').value),
-    chaoxing_jobs: Number($('setCxJobs').value),
-    require_all: $('setRequireAll').checked, tiku_enabled: $('setTiku').checked
-  });
-  toast(d.ok?'设置已保存':'保存失败');
-}
 
 /* ---------- 主题 ---------- */
 function initTheme(){ const t=localStorage.getItem('ch-theme')||'dark'; document.documentElement.dataset.theme=t; }

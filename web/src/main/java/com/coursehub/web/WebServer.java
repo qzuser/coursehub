@@ -190,7 +190,7 @@ public final class WebServer {
                 Path cache = courseCachePath(acc);
                 if (useCache) {
                     // 只读服务端缓存，秒回；筛选交给前端实时完成，不改动缓存文件。
-                    for (Object o : readCourseCache(cache)) {
+                    for (Object o : (acc == null || acc.isEmpty()) ? allAccountsCache("courses_cache.json") : readCourseCache(cache)) {
                         Map<String, Object> m = Json.obj(o);
                         if (plat.equals("all") || plat.equals(Json.str(m, "platform"))) out.add(m);
                     }
@@ -221,7 +221,7 @@ public final class WebServer {
                 List<Map<String, Object>> out = new ArrayList<>();
                 if (useCache) {
                     // 只读服务端缓存，秒回
-                    for (Object o : readCourseCache(cache)) {
+                    for (Object o : (acc == null || acc.isEmpty()) ? allAccountsCache("homework_cache.json") : readCourseCache(cache)) {
                         Map<String, Object> m = Json.obj(o);
                         if (!plat.equals("all") && !plat.equals(Json.str(m, "platform"))) continue;
                         if (undone && !isUndone(Json.str(m, "state"))) continue;
@@ -271,6 +271,12 @@ public final class WebServer {
                 try { lim = Integer.parseInt(q.getOrDefault("limit", "1000")); } catch (Exception ignored) {}
                 yield readFullLog(q.get("account"), Math.max(1, Math.min(5000, lim)));
             }
+            case "/api/logs/activity" -> {
+                int lim = 500;
+                try { lim = Integer.parseInt(q.getOrDefault("limit", "500")); } catch (Exception ignored) {}
+                yield Json.map("items", logStore.activity(q.get("account"), q.get("tag"), q.get("platform"), Math.max(1, Math.min(5000, lim))));
+            }
+            case "/api/logs/activity/tags" -> logStore.activityTags();
             case "/api/login/poll" -> {
                 String plat = q.getOrDefault("platform", "zhs");
                 Object s = plat.equals("chaoxing") ? cxLogin.poll(q.get("id")) : qrLogin.poll(q.get("id"));
@@ -355,6 +361,23 @@ public final class WebServer {
         try { return backend.profiles().currentSlug(); } catch (Exception e) { return "default"; }
     }
 
+    /** 聚合所有账号的缓存，每行打 account/accountName 标记（全部账号视图用）。 */
+    private List<Object> allAccountsCache(String file) {
+        List<Object> out = new ArrayList<>();
+        try {
+            for (String[] p : backend.profiles().listProfiles()) {
+                String slug = p[0];
+                String name = p.length > 1 ? p[1] : slug;
+                for (Object o : readCourseCache(stateCachePath(slug, file))) {
+                    Map<String, Object> m = new LinkedHashMap<>(Json.obj(o));
+                    m.put("account", slug); m.put("accountName", name);
+                    out.add(m);
+                }
+            }
+        } catch (Exception e) { addLog("warn", "聚合缓存失败：" + e.getMessage()); }
+        return out;
+    }
+
     private List<Object> readCourseCache(Path p) { return cacheStore.read(p); }
 
     private void writeCourseCache(Path p, List<Map<String, Object>> rows) { cacheStore.write(p, rows); }
@@ -392,6 +415,16 @@ public final class WebServer {
             {"question_bank", "enabled", "启用题库", "bool", "bank"},
             {"question_bank", "token", "题库TOKEN", "str", "bank"},
             {"question_bank", "url", "题库URL", "str", "bank"},
+            // AI 答题（题库查不到时用，对标 XueXiTong-Plus）
+            {"ai_answer", "enabled", "启用AI答题", "bool", "bank"},
+            {"ai_answer", "endpoint", "AI接口地址", "str", "bank"},
+            {"ai_answer", "key", "AI密钥", "str", "bank"},
+            {"ai_answer", "model", "AI模型", "str", "bank"},
+            {"ai_answer", "backup_providers", "备用服务商JSON", "str", "bank"},
+            {"ai_answer", "batch", "批量题数(1=逐题)", "int", "bank"},
+            {"ai_answer", "min_interval", "请求最小间隔(秒)", "int", "bank"},
+            {"ai_answer", "image_mode", "题目图片模式", "str", "bank"},
+            {"ai_answer", "query_delay", "单题补问延迟(秒)", "int", "bank"},
             // 输出
             {"output", "verbose", "详细日志", "bool", "global"},
             {"output", "color", "彩色输出", "bool", "global"},

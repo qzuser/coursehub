@@ -137,12 +137,12 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 		cb("无课程", 100, "没有选中课程")
 		return nil
 	}
-	var errs []error
+	failures := []error{}
 	for _, row := range rows {
 		if row.Extra["kind"] == "polymas" {
 			if err := s.brushPolymas(row, cb); err != nil {
 				s.debug("warn", row.Name+"："+err.Error())
-				errs = append(errs, fmt.Errorf("%s：%w", row.Name, err))
+				failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
 			}
 			continue
 		}
@@ -157,14 +157,14 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 		fromurl := "https://studyh5.zhihuishu.com/videoStudy.html#/studyVideo?recruitAndCourseId=" + rac
 		if _, err := s.http.Get(zhsSTUDY+"/login/gologin?fromurl="+esc(fromurl), zhsHeaders); err != nil {
 			s.debug("warn", "gologin 失败："+err.Error())
-			errs = append(errs, fmt.Errorf("%s：gologin：%w", row.Name, err))
+			failures = append(failures, fmt.Errorf("%s gologin：%w", row.Name, err))
 		}
 		if recruitID == "" || recruitID == "0" {
 			qo, err := s.zhidaoQuery(zhsSTUDY+"/gateway/t/v1/learning/queryCourse",
 				fmt.Sprintf(`{"recruitAndCourseId":"%s"}`, rac))
 			if err != nil {
 				cb(row.Name, 100, "queryCourse 失败："+err.Error())
-				errs = append(errs, fmt.Errorf("%s：queryCourse：%w", row.Name, err))
+				failures = append(failures, fmt.Errorf("%s queryCourse：%w", row.Name, err))
 				continue
 			}
 			qd := core.JObj(qo["data"])
@@ -175,7 +175,7 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 			fmt.Sprintf(`{"recruitAndCourseId":"%s"}`, rac))
 		if err != nil {
 			s.debug("warn", row.Name+" videolist："+err.Error())
-			errs = append(errs, fmt.Errorf("%s：videolist：%w", row.Name, err))
+			failures = append(failures, fmt.Errorf("%s videolist：%w", row.Name, err))
 			continue
 		}
 		vd := core.JObj(vo["data"])
@@ -205,18 +205,18 @@ func (s *Zhs) Brush(rows []core.CourseRow, cb func(string, float64, string)) err
 				if strings.HasPrefix(err.Error(), "CAPTCHA") {
 					s.debug("err", "需要验证码，停止刷课")
 					cb(row.Name, 100, "需要验证码，已停止")
-					errs = append(errs, fmt.Errorf("%s：%w", row.Name, err))
+					failures = append(failures, fmt.Errorf("%s：%w", row.Name, err))
 					stopped = true
 					break
 				}
 				s.debug("warn", v.VideoID+"："+err.Error())
-				errs = append(errs, fmt.Errorf("%s：视频 %s：%w", row.Name, v.VideoID, err))
+				failures = append(failures, fmt.Errorf("%s %s：%w", row.Name, v.VideoID, err))
 			}
 		}
 		if stopped {
-			return errors.Join(errs...)
+			return errors.Join(failures...)
 		}
 		cb(row.Name, 100, fmt.Sprintf("课程完成 %d 个", len(pending)))
 	}
-	return errors.Join(errs...)
+	return errors.Join(failures...)
 }

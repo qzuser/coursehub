@@ -18,11 +18,11 @@ func (s *Server) Wire() {
 	}
 
 	zhsOf := func(slug string) *platform.Zhs {
-		return platform.NewZhs(stateOf(slug), "", func(level, msg string) { s.log(level, msg) })
+		return platform.NewZhs(s.root, stateOf(slug), "", func(level, msg string) { s.log(level, msg) })
 	}
 	icveOf := func(slug string) *platform.Icve {
-		ic := platform.NewIcveRoot(s.Root())
-		_ = ic.LoadAuthRoot(s.Root(), slug)
+		ic := platform.NewIcve()
+		_ = ic.LoadAuth(slug, stateOf(slug))
 		return ic
 	}
 	cxOf := func(slug string) *platform.Chaoxing { return platform.NewChaoxing(stateOf(slug)) }
@@ -97,7 +97,7 @@ func (s *Server) Wire() {
 
 	s.LoginStartFn = func(plat, slug string) (string, string, error) {
 		if plat == "chaoxing" {
-			sess, err := platform.StartCxQRRoot(s.Root(), slug)
+			sess, err := platform.StartCxQR(slug, stateOf(slug))
 			if err != nil {
 				return "", "", err
 			}
@@ -111,17 +111,8 @@ func (s *Server) Wire() {
 	}
 
 	s.LoginPollFn = func(plat, id string) map[string]interface{} {
-		// 学习通会话由 PollCxQR 按 CXQ id 查找；其余交给智慧树轮询。
-		var sess *platform.QRSession
-		if plat == "chaoxing" || (len(id) >= 3 && id[:3] == "CXQ") {
-			if cx := platform.PollCxQR(id); cx != nil {
-				sess = &platform.QRSession{ID: cx.ID, Slug: cx.Slug, Platform: cx.Platform,
-					QR: cx.QR, State: cx.State, Message: cx.Message}
-			}
-		} else {
-			sess = platform.PollQR(id)
-		}
-		if sess != nil {
+		// PollQR 按 id 前缀统一分发（CXQ=学习通，Q=智慧树）
+		if sess := platform.PollQR(id); sess != nil {
 			return core.M("id", sess.ID, "slug", sess.Slug, "platform", sess.Platform,
 				"qr", sess.QR, "state", sess.State, "message", sess.Message)
 		}
@@ -129,9 +120,9 @@ func (s *Server) Wire() {
 	}
 
 	s.LoginPwdFn = func(slug, user, pass string) (bool, string) {
-		return platform.LoginPasswordRoot(s.Root(), slug, user, pass)
+		return platform.LoginPassword(slug, user, pass, stateOf(slug))
 	}
 	s.SaveTokenFn = func(slug, token string) error {
-		return platform.SaveTokenRoot(s.Root(), slug, token)
+		return platform.SaveToken(slug, token, stateOf(slug))
 	}
 }

@@ -5,19 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"coursehub/internal/core"
 )
-
-// qrSeq 保证会话 ID 在同一毫秒内也不重复。
-var qrSeq atomic.Int64
-
-// maxQRSessions 限制智慧树二维码轮询会话数量，避免反复启动登录堆积 goroutine。
-const maxQRSessions = 16
 
 // QRSession 扫码登录会话。
 type QRSession struct {
@@ -29,6 +21,9 @@ type QRSession struct {
 	doneOnce                     sync.Once
 }
 
+// maxQRSessions 限制后台二维码轮询会话数量，避免反复启动登录堆积 goroutine。
+const maxQRSessions = 16
+
 // Done 返回会话结束（成功/失败/过期/被清理）通知。
 func (s *QRSession) Done() <-chan struct{} { return s.done }
 
@@ -38,7 +33,7 @@ func (s *QRSession) finish() {
 	}
 }
 
-// isTerminal 判断状态是否已到终态。
+// isQRTerminal 判断状态是否已到终态。
 func isQRTerminal(state string) bool {
 	switch state {
 	case "success", "failed", "expired":
@@ -60,11 +55,10 @@ var qrSessions = struct {
 
 // StartQR 发起扫码登录，后台轮询；返回带二维码的 session。
 func (s *Zhs) StartQR(slug string) (*QRSession, error) {
-	// 毫秒时间戳 + 进程内原子计数，避免同一毫秒内随机碰撞。
-	id := "Q" + strconv.FormatInt(time.Now().UnixMilli(), 10) + "-" + strconv.FormatInt(qrSeq.Add(1), 10)
+	id := "Q" + randomUUID()
 	sess := &QRSession{ID: id, Slug: slug, State: "waiting", Platform: "zhs", Created: time.Now(), done: make(chan struct{})}
 	qrSessions.Lock()
-	// 清理超过 10 分钟或已到终态的旧会话，避免长期运行内存无限增长；同时通知后台轮询退出。
+	// 清理超过 10 分钟或已到终态的旧会话，通知后台轮询退出。
 	cutoff := time.Now().Add(-10 * time.Minute)
 	for k, old := range qrSessions.m {
 		old.mu.RLock()

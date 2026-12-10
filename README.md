@@ -2,7 +2,7 @@
 
 智慧树（知到 / Hike / AI 智课）、智慧职教、学习通三平台的刷课与作业工具。提供图形桌面端与 Web 端两种形态，账号状态、课程进度、作业任务、题库查询各自独立管理。
 
-当前版本：**v1.0.0**（2026-12-09 发布）。
+当前版本：**v1.0.0**（2026-12-10 更新）。
 
 ## 下载与运行（推荐）
 
@@ -58,12 +58,12 @@ GitHub Release：https://github.com/qzuser/coursehub/releases/tag/v1.0.0
 
 | 目录 | 说明 |
 |---|---|
-| `web/` | Java Web 版（HttpServer + 内嵌前端），本轮功能主实现，v1.0.0 的 Java 包由此构建 |
-| `web-go/` | Go Web 版（内嵌前端、单文件 exe），v1.0.0 的 Go 包由此构建 |
-| `desktop/` | Kotlin + Compose Desktop 图形版，打包脚本 `打包.ps1` |
-| `app/` | Python 历史实现，保留作参考与回归对照 |
-| `upstream/` | 上游源码留档 submodule（zhs-multi、icve-multi） |
+| `web/` | Java Web 版（HttpServer + 内嵌前端），JDK 21 |
+| `web-go/` | Go Web 版（内嵌前端、单文件 exe） |
+| `desktop/` | Kotlin + Compose Desktop 图形版 |
 | `profiles/`、`web-data/` | 运行时数据（登录态、配置、缓存、日志），已 gitignore |
+
+仓库只保留两套 Web 实现与桌面版；Python 历史实现与上游留档不随源码分发。
 
 ## 开发者构建
 
@@ -83,7 +83,7 @@ go build -o coursehub-web.exe .
 # Kotlin 桌面版
 cd desktop
 ./gradlew test --no-daemon
-# 仓库根目录：.\打包.ps1
+# 图形版打包见 desktop/ 的 Gradle 任务
 ```
 
 `打包.ps1` 会重建 `dist/app`、`dist/runtime` 和启动器，并保留 `dist/profiles/` 中的登录态；打包前不要删除 `dist/profiles`。
